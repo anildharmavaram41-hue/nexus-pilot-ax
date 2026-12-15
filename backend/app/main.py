@@ -2,6 +2,7 @@ from fastapi import FastAPI
 
 from backend.app.api.documents import router as documents_router
 from backend.app.api.pdf_documents import router as pdf_router
+from backend.app.api.extractions import router as extractions_router
 
 
 app = FastAPI(
@@ -13,6 +14,7 @@ app = FastAPI(
 
 app.include_router(documents_router)
 app.include_router(pdf_router)
+app.include_router(extractions_router)
 
 
 @app.get("/")
