@@ -684,3 +684,588 @@ describe('NexusPilot agentic workflows', () => {
     ).toBe(0)
   })
 })
+
+
+describe('Change-aware rescheduling workflows', () => {
+  const updatedHash = 'd'.repeat(64)
+
+  const updatedQuote =
+    'Technical interview on January 11, 2027 at 4:00 PM Asia/Kolkata.'
+
+  const latestV1 = {
+    id: 'version-1',
+    document_id: 'document-1',
+    version_number: 1,
+    content_sha256: SOURCE_HASH,
+    content: quote,
+    created_at: '2026-12-16T12:00:00Z',
+  }
+
+  const latestV2 = {
+    ...latestV1,
+    id: 'version-2',
+    version_number: 2,
+    content_sha256: updatedHash,
+    content: updatedQuote,
+  }
+
+  const updatedIngestion = {
+    document_id: 'document-1',
+    version_id: 'version-2',
+    version_number: 2,
+    content_sha256: updatedHash,
+    status: 'updated',
+  }
+
+  const updatedExtraction: SourceExtraction = {
+    ...extraction,
+    id: 'extraction-2',
+    document_version_id: 'version-2',
+    source_sha256: updatedHash,
+
+    result: {
+      ...extraction.result,
+
+      candidate: {
+        ...extraction.result.candidate,
+        date_text: 'January 11, 2027',
+        time_text: '4:00 PM',
+        evidence: updatedQuote,
+      },
+
+      evidence_start: 0,
+      evidence_end: updatedQuote.length,
+    },
+  }
+
+  const updateProposal: CalendarProposal = {
+    ...proposal,
+    id: 'update-proposal-1',
+    extraction_id: updatedExtraction.id,
+    proposal_sha256: REVISED_HASH,
+
+    payload: {
+      ...proposal.payload,
+      action_type: 'update_calendar_event',
+      local_start: '2027-01-11T16:00:00+05:30',
+      local_end: '2027-01-11T16:30:00+05:30',
+      utc_start: '2027-01-11T10:30:00+00:00',
+      utc_end: '2027-01-11T11:00:00+00:00',
+
+      update_target: {
+        policy_version: '1.0.0',
+        previous_execution_id: succeeded.id,
+        previous_document_version_id: 'version-1',
+        calendar_event_key: 'document-1',
+        external_event_id: 'calendar-event-1',
+        expected_revision: 1,
+
+        previous_details: {
+          title: proposal.payload.title,
+          utc_start: proposal.payload.utc_start,
+          utc_end: proposal.payload.utc_end,
+          timezone_name: proposal.payload.timezone_name,
+        },
+      },
+    },
+  }
+
+  const updateQueued: ExecutionRecord = {
+    ...queued,
+    id: 'update-execution-1',
+    proposal_id: updateProposal.id,
+    authorization_id: 'update-authorization-1',
+    document_version_id: 'version-2',
+    proposal_sha256: REVISED_HASH,
+    action_type: 'update_calendar_event',
+  }
+
+  const updateSucceeded: ExecutionRecord = {
+    ...updateQueued,
+    status: 'succeeded',
+    attempt_count: 1,
+    external_event_id: 'calendar-event-1',
+  }
+
+  type User = ReturnType<typeof userEvent.setup>
+
+  async function prepareOriginalEvent(
+    user: User,
+    sourceType: 'file' | 'url',
+    container: HTMLElement,
+  ) {
+    if (sourceType === 'url') {
+      await user.click(
+        screen.getByRole('button', {
+          name: 'Add a source link',
+        }),
+      )
+
+      fireEvent.change(
+        screen.getByRole('textbox', {
+          name: 'Source URL',
+        }),
+        {
+          target: {
+            value: 'https://example.com/notice',
+          },
+        },
+      )
+    } else {
+      const input =
+        container.querySelector<HTMLInputElement>(
+          'input[type="file"]',
+        )
+
+      if (!input) {
+        throw new Error('Original file input missing.')
+      }
+
+      fireEvent.change(input, {
+        target: {
+          files: [
+            new File([quote], 'interview.txt', {
+              type: 'text/plain',
+            }),
+          ],
+        },
+      })
+    }
+
+    mockResponse({
+      document_id: 'document-1',
+      version_id: 'version-1',
+      version_number: 1,
+      content_sha256: SOURCE_HASH,
+      status: 'created',
+    }, 201)
+
+    mockResponse([])
+    mockResponse(extraction, 201)
+    mockResponse(proposal, 201)
+
+    await sendMessage(
+      user,
+      'Schedule this interview on my calendar.',
+    )
+
+    await screen.findByRole('button', {
+      name: 'Approve proposal',
+    })
+
+    expect(
+      screen.queryByRole('button', {
+        name: /refresh source|upload revised document/i,
+      }),
+    ).not.toBeInTheDocument()
+
+    await approveProposal(user)
+
+    mockResponse([])
+    mockResponse(queued, 201)
+    mockOperation('succeeded', true)
+    mockResponse(succeeded)
+
+    await user.click(
+      screen.getByRole('button', {
+        name: 'Execute calendar action',
+      }),
+    )
+
+    await screen.findByText(
+      'Execution succeeded — recorded outcome verified',
+    )
+
+    await screen.findByRole('button', {
+      name: sourceType === 'url'
+        ? 'Refresh source'
+        : 'Upload revised document',
+    })
+  }
+
+  async function refreshToVersionTwo(user: User) {
+    mockResponse(latestV1)
+    mockResponse(updatedIngestion, 201)
+
+    await user.click(
+      screen.getByRole('button', {
+        name: 'Refresh source',
+      }),
+    )
+
+    await screen.findByRole('button', {
+      name: 'Prepare rescheduling proposal',
+    })
+  }
+
+  async function prepareUpdate(user: User) {
+    mockResponse([])
+    mockResponse(updatedExtraction, 201)
+    mockResponse(updateProposal, 201)
+
+    await user.click(
+      screen.getByRole('button', {
+        name: 'Prepare rescheduling proposal',
+      }),
+    )
+
+    await screen.findByText(
+      'Calendar update proposal',
+    )
+  }
+
+  async function approveUpdate(user: User) {
+    mockAuthorization(updateProposal, 'approved')
+
+    await user.click(
+      screen.getByRole('button', {
+        name: 'Approve proposal',
+      }),
+    )
+
+    await screen.findByRole('button', {
+      name: 'Execute calendar action',
+    })
+  }
+
+  async function executeUpdate(
+    user: User,
+    result: ExecutionRecord,
+  ) {
+    mockResponse([])
+    mockResponse(updateQueued, 201)
+
+    mockResponse({
+      execution_id: updateQueued.id,
+      status: 'succeeded',
+      lookup_attempted: false,
+      dispatch_attempted: true,
+      outcome_recorded: true,
+    })
+
+    mockResponse(result)
+
+    await user.click(
+      screen.getByRole('button', {
+        name: 'Execute calendar action',
+      }),
+    )
+  }
+
+  it('uploads a revision and updates the same event after fresh approval', async () => {
+    const user = userEvent.setup()
+    const { container } = render(<App />)
+
+    await prepareOriginalEvent(
+      user,
+      'file',
+      container,
+    )
+
+    mockResponse(latestV1)
+    mockResponse(updatedIngestion, 201)
+
+    fireEvent.change(
+      screen.getByLabelText('Revised document'),
+      {
+        target: {
+          files: [
+            new File(
+              [updatedQuote],
+              'revised-interview.txt',
+              { type: 'text/plain' },
+            ),
+          ],
+        },
+      },
+    )
+
+    await screen.findByRole('button', {
+      name: 'Prepare rescheduling proposal',
+    })
+
+    expect(
+      screen.getByText(/Active source · Version 2/),
+    ).toBeInTheDocument()
+
+    expect(
+      screen.getByText(
+        'Superseded by a newer proposal',
+      ),
+    ).toBeInTheDocument()
+
+    expect(
+      requestCount(
+        '/api/documents/document-1/versions',
+        'POST',
+      ),
+    ).toBe(1)
+
+    expect(
+      requestCount('/api/documents', 'POST'),
+    ).toBe(1)
+
+    expect(
+      screen.queryByRole('button', {
+        name: 'Execute calendar action',
+      }),
+    ).not.toBeInTheDocument()
+
+    await prepareUpdate(user)
+
+    expect(
+      screen.getByText('Previously scheduled'),
+    ).toBeInTheDocument()
+
+    expect(
+      screen.getByText('Proposed revised details'),
+    ).toBeInTheDocument()
+
+    expect(
+      screen.getByRole('textbox', {
+        name: 'Your message',
+      }),
+    ).toBeDisabled()
+
+    expect(
+      requestCount(
+        '/api/extractions/extraction-2/update-proposals',
+        'POST',
+      ),
+    ).toBe(1)
+
+    expect(
+      requestCount(
+        '/api/extractions/extraction-2/proposals',
+        'POST',
+      ),
+    ).toBe(0)
+
+    await approveUpdate(user)
+
+    expect(fetch).toHaveBeenCalledWith(
+      '/api/proposals/update-proposal-1/authorization',
+      expect.objectContaining({
+        method: 'POST',
+        body: JSON.stringify({
+          expected_sha256: REVISED_HASH,
+          decision: 'approved',
+        }),
+      }),
+    )
+
+    await executeUpdate(user, updateSucceeded)
+
+    expect(
+      await screen.findByText(
+        'Execution succeeded — recorded outcome verified',
+      ),
+    ).toBeInTheDocument()
+
+    expect(
+      screen.getByText('calendar-event-1'),
+    ).toBeInTheDocument()
+
+    expect(
+      requestCount(
+        '/api/executions/execution-1/dispatch',
+        'POST',
+      ),
+    ).toBe(1)
+
+    expect(
+      requestCount(
+        '/api/executions/update-execution-1/dispatch',
+        'POST',
+      ),
+    ).toBe(1)
+
+    expect(
+      screen.queryByRole('button', {
+        name: 'Upload revised document',
+      }),
+    ).not.toBeInTheDocument()
+  })
+
+  it('preserves the verified event when a URL source is unchanged', async () => {
+    const user = userEvent.setup()
+    const { container } = render(<App />)
+
+    await prepareOriginalEvent(
+      user,
+      'url',
+      container,
+    )
+
+    mockResponse(latestV1)
+
+    mockResponse({
+      document_id: 'document-1',
+      version_id: 'version-1',
+      version_number: 1,
+      content_sha256: SOURCE_HASH,
+      status: 'unchanged',
+    })
+
+    await user.click(
+      screen.getByRole('button', {
+        name: 'Refresh source',
+      }),
+    )
+
+    expect(
+      await screen.findByText(
+        'The source is unchanged. Your existing calendar event remains unchanged.',
+      ),
+    ).toBeInTheDocument()
+
+    expect(
+      screen.getByText(/Active source · Version 1/),
+    ).toBeInTheDocument()
+
+    expect(
+      screen.getByText(
+        'Execution succeeded — recorded outcome verified',
+      ),
+    ).toBeInTheDocument()
+
+    expect(
+      screen.queryByRole('button', {
+        name: 'Prepare rescheduling proposal',
+      }),
+    ).not.toBeInTheDocument()
+
+    expect(
+      requestCount(
+        '/api/executions/execution-1/dispatch',
+        'POST',
+      ),
+    ).toBe(1)
+  })
+
+  it('recovers a lost revision response through a read-only check and allows rejection', async () => {
+    const user = userEvent.setup()
+    const { container } = render(<App />)
+
+    await prepareOriginalEvent(
+      user,
+      'url',
+      container,
+    )
+
+    mockResponse(latestV1)
+
+    vi.mocked(fetch).mockRejectedValueOnce(
+      new Error('Revision response lost'),
+    )
+
+    await user.click(
+      screen.getByRole('button', {
+        name: 'Refresh source',
+      }),
+    )
+
+    expect(
+      await screen.findByRole('alert'),
+    ).toHaveTextContent(
+      'Source revision could not be confirmed.',
+    )
+
+    expect(
+      screen.queryByRole('button', {
+        name: 'Refresh source',
+      }),
+    ).not.toBeInTheDocument()
+
+    mockResponse(latestV2)
+
+    await user.click(
+      screen.getByRole('button', {
+        name: 'Check latest source',
+      }),
+    )
+
+    await screen.findByRole('button', {
+      name: 'Prepare rescheduling proposal',
+    })
+
+    expect(
+      requestCount(
+        '/api/documents/document-1/refresh',
+        'POST',
+      ),
+    ).toBe(1)
+
+    expect(
+      requestCount(
+        '/api/documents/document-1/versions/latest',
+        'GET',
+      ),
+    ).toBe(2)
+
+    await prepareUpdate(user)
+
+    mockAuthorization(updateProposal, 'rejected')
+
+    await user.click(
+      screen.getByRole('button', {
+        name: 'Reject',
+      }),
+    )
+
+    expect(
+      await screen.findByText('Rejected'),
+    ).toBeInTheDocument()
+
+    expect(
+      requestCount(
+        '/api/proposals/update-proposal-1/executions',
+        'POST',
+      ),
+    ).toBe(0)
+  })
+
+  it('does not report update success for a different calendar event', async () => {
+    const user = userEvent.setup()
+    const { container } = render(<App />)
+
+    await prepareOriginalEvent(
+      user,
+      'url',
+      container,
+    )
+
+    await refreshToVersionTwo(user)
+    await prepareUpdate(user)
+    await approveUpdate(user)
+
+    await executeUpdate(user, {
+      ...updateSucceeded,
+      external_event_id: 'unexpected-calendar-event',
+    })
+
+    expect(
+      await screen.findByRole('alert'),
+    ).toHaveTextContent(
+      'Calendar update execution does not match the original event.',
+    )
+
+    expect(
+      screen.queryByText(
+        'Execution succeeded — recorded outcome verified',
+      ),
+    ).not.toBeInTheDocument()
+
+    expect(
+      screen.getByRole('button', {
+        name: 'Check execution status',
+      }),
+    ).toBeEnabled()
+
+    expect(
+      screen.queryByRole('button', {
+        name: 'Execute calendar action',
+      }),
+    ).not.toBeInTheDocument()
+  })
+})

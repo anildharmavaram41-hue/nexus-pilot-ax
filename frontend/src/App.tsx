@@ -34,6 +34,11 @@ import {
   performExecutionOperation,
   verifyExecutionBinding,
   planSourceEvent,
+  planSourceUpdate,
+  uploadDocumentVersion,
+  refreshDocumentSource,
+  getLatestDocumentVersion,
+  verifySourceRevision,
   isSourceScheduleRequest,
   submitURL,
   uploadDocument,
@@ -45,6 +50,7 @@ import type {
   ChatMessage,
   ChatResponse,
   ExecutionRecord,
+  IngestionResponse,
 } from './api'
 
 import { isDirectScheduleRequest } from './intent'
@@ -61,6 +67,11 @@ interface ActiveSource {
   contentSha256: string
   name: string
   url?: string
+}
+
+interface VerifiedCalendarCreation {
+  proposal: CalendarProposal
+  execution: ExecutionRecord
 }
 
 interface ConversationMessage extends ChatMessage {
@@ -179,11 +190,45 @@ function ProposalPreview({
 
         <div>
           <span className="eyebrow">
-            Calendar proposal
+            {event.action_type === 'update_calendar_event'
+              ? 'Calendar update proposal'
+              : 'Calendar proposal'}
           </span>
           <h3>{event.title}</h3>
         </div>
       </div>
+
+      {event.update_target && (
+        <div className="previous-event">
+          <span className="eyebrow">
+            Previously scheduled
+          </span>
+
+          <strong>
+            {event.update_target.previous_details.title}
+          </strong>
+
+          <p>
+            {formatDateTime(
+              event.update_target.previous_details.utc_start,
+              event.update_target.previous_details.timezone_name,
+            )}
+            {' — '}
+            {formatDateTime(
+              event.update_target.previous_details.utc_end,
+              event.update_target.previous_details.timezone_name,
+            )}
+          </p>
+
+          <p>
+            {event.update_target.previous_details.timezone_name}
+          </p>
+
+          <span className="eyebrow">
+            Proposed revised details
+          </span>
+        </div>
+      )}
 
       <dl className="proposal-details">
         <div>
@@ -247,8 +292,9 @@ function ProposalPreview({
         proposal.status === 'pending_approval' && (
           <>
             <p className="proposal-note">
-              Adjust the duration in the conversation
-              or approve these exact details.
+              {event.action_type === 'update_calendar_event'
+                ? 'This updates the existing event and preserves its duration. Review and approve the revised details.'
+                : 'Adjust the duration in the conversation or approve these exact details.'}
             </p>
 
             <div className="proposal-actions">
@@ -305,6 +351,16 @@ function App() {
   const [executionNeedsCheck, setExecutionNeedsCheck] =
     useState(false)
 
+  const [previousAction, setPreviousAction] =
+    useState<VerifiedCalendarCreation | null>(null)
+
+  const [revisionNeedsCheck, setRevisionNeedsCheck] =
+    useState(false)
+
+  const [historyStart, setHistoryStart] = useState(0)
+
+  const revisionInput = useRef<HTMLInputElement>(null)
+
   const [busy, setBusy] = useState(false)
   const [activity, setActivity] = useState('')
   const [error, setError] = useState('')
@@ -326,9 +382,29 @@ function App() {
   const canChooseSource =
     !busy && !source && !proposal && !instructionUncertain
 
+  const revisionEligible = Boolean(
+    source &&
+    proposal?.status === 'approved' &&
+    proposal.payload.action_type === 'create_calendar_event' &&
+    execution?.status === 'succeeded' &&
+    execution.document_version_id === source.versionId &&
+    execution.calendar_event_key === source.documentId &&
+    execution.external_event_id &&
+    !executionNeedsCheck &&
+    !proposalUncertain &&
+    !previousAction
+  )
+
   const canSend =
     !busy &&
-    (!proposal || proposal.status === 'pending_approval') &&
+    !revisionNeedsCheck &&
+    (
+      !proposal ||
+      (
+        proposal.status === 'pending_approval' &&
+        proposal.payload.action_type === 'create_calendar_event'
+      )
+    ) &&
     !proposalUncertain &&
     !instructionUncertain &&
     Boolean(
@@ -431,6 +507,9 @@ function App() {
     setProposalUncertain(false)
     setExecution(null)
     setExecutionNeedsCheck(false)
+    setPreviousAction(null)
+    setRevisionNeedsCheck(false)
+    setHistoryStart(0)
   }
 
   function updateProposal(updated: CalendarProposal) {
@@ -591,6 +670,7 @@ function App() {
       !proposal ||
       proposal.status !== 'approved' ||
       proposalUncertain ||
+      revisionNeedsCheck ||
       sending.current
     ) return
 
@@ -735,10 +815,174 @@ function App() {
     }
   }
 
+  function applySourceRevision(
+    result: IngestionResponse,
+  ) {
+    if (!source || !proposal || !execution) {
+      throw new Error('Previous calendar context is unavailable.')
+    }
+
+    verifySourceRevision(result, source)
+
+    if (result.status === 'unchanged') {
+      setMessages((previous) => [
+        ...previous,
+        {
+          id: ++nextMessageId.current,
+          role: 'assistant',
+          content:
+            'The source is unchanged. Your existing calendar event remains unchanged.',
+        },
+      ])
+
+      return
+    }
+
+    setPreviousAction({ proposal, execution })
+
+    setSource({
+      ...source,
+      versionId: result.version_id,
+      versionNumber: result.version_number,
+      contentSha256: result.content_sha256,
+    })
+
+    updateProposal({
+      ...proposal,
+      status: 'superseded',
+    })
+
+    setProposal(null)
+    setExecution(null)
+    setExecutionNeedsCheck(false)
+    setProposalUncertain(false)
+    setMessage('')
+
+    // Preserve visible history, but do not send
+    // outdated answers to the new source's chat.
+
+    setHistoryStart(messages.length + 1)
+
+    setMessages((previous) => [
+      ...previous,
+      {
+        id: ++nextMessageId.current,
+        role: 'assistant',
+        content:
+          'Source updated to version ' +
+          result.version_number +
+          '. Your original calendar event has not been changed. ' +
+          'Review the revised source or prepare a rescheduling proposal.',
+      },
+    ])
+  }
+
+  async function reviseSource(file?: File) {
+    if (
+      !source ||
+      !revisionEligible ||
+      revisionNeedsCheck ||
+      sending.current
+    ) return
+
+    sending.current = true
+    setBusy(true)
+    setError('')
+    setActivity('Checking current source version…')
+
+    try {
+      const latest = await getLatestDocumentVersion(
+        source.documentId,
+      )
+
+      if (
+        latest.id !== source.versionId ||
+        latest.version_number !== source.versionNumber ||
+        latest.content_sha256 !== source.contentSha256
+      ) {
+        throw new Error(
+          'The stored source has changed. Check its latest version.',
+        )
+      }
+
+      setActivity('Checking revised source…')
+
+      const result = file
+        ? await uploadDocumentVersion(source, file)
+        : await refreshDocumentSource(source)
+
+      applySourceRevision(result)
+      setRevisionNeedsCheck(false)
+    } catch (failure) {
+      setRevisionNeedsCheck(true)
+
+      setError(
+        'Source revision could not be confirmed. ' +
+        'Check the latest stored source before continuing. ' +
+        (
+          failure instanceof Error
+            ? failure.message
+            : ''
+        ),
+      )
+    } finally {
+      sending.current = false
+      setBusy(false)
+      setActivity('')
+    }
+  }
+
+  async function checkSourceRevision() {
+    if (
+      !source ||
+      !revisionEligible ||
+      sending.current
+    ) return
+
+    sending.current = true
+    setBusy(true)
+    setError('')
+    setActivity('Checking stored source version…')
+
+    try {
+      const latest = await getLatestDocumentVersion(
+        source.documentId,
+      )
+
+      applySourceRevision({
+        document_id: latest.document_id,
+        version_id: latest.id,
+        version_number: latest.version_number,
+        content_sha256: latest.content_sha256,
+        status: latest.id === source.versionId
+          ? 'unchanged'
+          : 'updated',
+      })
+
+      setRevisionNeedsCheck(false)
+    } catch (failure) {
+      setRevisionNeedsCheck(true)
+
+      setError(
+        failure instanceof Error
+          ? failure.message
+          : 'Source version requires manual review.',
+      )
+    } finally {
+      sending.current = false
+      setBusy(false)
+      setActivity('')
+    }
+  }
+
   async function sendMessage(
     override?: string,
   ) {
-    if (sending.current || busy) return
+    if (
+      sending.current ||
+      busy ||
+      revisionNeedsCheck
+    ) return
 
     if (override) {
       if (
@@ -864,11 +1108,18 @@ function App() {
         currentSource &&
         isSourceScheduleRequest(question)
       ) {
-        const result = await planSourceEvent(
-          currentSource.versionId,
-          currentSource.contentSha256,
-          setActivity,
-        )
+        const result = previousAction
+          ? await planSourceUpdate(
+              currentSource,
+              previousAction.proposal,
+              previousAction.execution,
+              setActivity,
+            )
+          : await planSourceEvent(
+              currentSource.versionId,
+              currentSource.contentSha256,
+              setActivity,
+            )
 
         setProposal(result.proposal)
 
@@ -881,9 +1132,11 @@ function App() {
           role: 'assistant',
           content:
             (
-              result.reused
-                ? 'I found an existing pending proposal for this source. '
-                : 'I prepared a calendar proposal from your original source. '
+              previousAction
+                ? 'I prepared an update to your existing calendar event. Its duration is preserved. '
+                : result.reused
+                  ? 'I found an existing pending proposal for this source. '
+                  : 'I prepared a calendar proposal from your original source. '
             ) +
             (
               defaultDuration
@@ -904,7 +1157,7 @@ function App() {
         const result = await askSource(
           currentSource.versionId,
           question,
-          source ? messages : [],
+          source ? messages.slice(historyStart) : [],
         )
 
         if (
@@ -1119,6 +1372,55 @@ function App() {
                 <strong>{source.name}</strong>
               </div>
 
+              {revisionEligible && (
+                <div className="source-revision-controls">
+                  <input
+                    ref={revisionInput}
+                    type="file"
+                    accept=".txt,.pdf"
+                    aria-label="Revised document"
+                    hidden
+                    disabled={busy || revisionNeedsCheck}
+                    onChange={(event) => {
+                      const file = event.target.files?.[0]
+                      event.target.value = ''
+
+                      if (file) void reviseSource(file)
+                    }}
+                  />
+
+                  {!revisionNeedsCheck && (
+                    <button
+                      type="button"
+                      className="source-action-button"
+                      disabled={busy}
+                      onClick={() => {
+                        if (source.url) {
+                          void reviseSource()
+                        } else {
+                          revisionInput.current?.click()
+                        }
+                      }}
+                    >
+                      {source.url
+                        ? 'Refresh source'
+                        : 'Upload revised document'}
+                    </button>
+                  )}
+
+                  {revisionNeedsCheck && (
+                    <button
+                      type="button"
+                      className="source-action-button"
+                      disabled={busy}
+                      onClick={() => void checkSourceRevision()}
+                    >
+                      Check latest source
+                    </button>
+                  )}
+                </div>
+              )}
+
               {!proposal && (
                 <button
                   type="button"
@@ -1131,7 +1433,9 @@ function App() {
                   }
                 >
                   <CalendarDays size={16} />
-                  Prepare calendar proposal
+                  {previousAction
+                    ? 'Prepare rescheduling proposal'
+                    : 'Prepare calendar proposal'}
                 </button>
               )}
             </div>
@@ -1218,7 +1522,7 @@ function App() {
                       isCurrent={
                         proposal?.id === entry.proposal.id
                       }
-                      disabled={busy || proposalUncertain}
+                      disabled={busy || proposalUncertain || revisionNeedsCheck}
                       uncertain={proposalUncertain}
                       onDecision={(decision) =>
                         void decideProposal(decision)
@@ -1313,7 +1617,7 @@ function App() {
                         <button
                           type="button"
                           className="approve-button"
-                          disabled={busy || proposalUncertain}
+                          disabled={busy || proposalUncertain || revisionNeedsCheck}
                           onClick={() =>
                             void runExecution('execute')
                           }
@@ -1325,7 +1629,7 @@ function App() {
                     <button
                       type="button"
                       className="reject-button"
-                      disabled={busy || proposalUncertain}
+                      disabled={busy || proposalUncertain || revisionNeedsCheck}
                       onClick={() =>
                         void runExecution('check')
                       }
@@ -1343,7 +1647,7 @@ function App() {
                         <button
                           type="button"
                           className="reject-button"
-                          disabled={busy || proposalUncertain}
+                          disabled={busy || proposalUncertain || revisionNeedsCheck}
                           onClick={() =>
                             void runExecution('reconcile')
                           }
@@ -1357,7 +1661,7 @@ function App() {
                         <button
                           type="button"
                           className="reject-button"
-                          disabled={busy || proposalUncertain}
+                          disabled={busy || proposalUncertain || revisionNeedsCheck}
                           onClick={() =>
                             void runExecution('retry')
                           }
@@ -1487,7 +1791,10 @@ function App() {
               aria-label="Your message"
               placeholder={
                 proposal
-                  ? proposal.status === 'pending_approval'
+                  ? proposal.status === 'pending_approval' &&
+                    proposal.payload.action_type === 'update_calendar_event'
+                    ? 'Review the revised event and record your decision.'
+                    : proposal.status === 'pending_approval'
                     ? 'Adjust the duration, e.g. make it 90 minutes…'
                     : 'Decision recorded. Start a new chat to continue.'
                   : source
@@ -1498,8 +1805,12 @@ function App() {
                 busy ||
                 Boolean(
                   proposal &&
-                  proposal.status !== 'pending_approval'
+                  (
+                    proposal.status !== 'pending_approval' ||
+                    proposal.payload.action_type === 'update_calendar_event'
+                  )
                 ) ||
+                revisionNeedsCheck ||
                 proposalUncertain ||
                 instructionUncertain
               }

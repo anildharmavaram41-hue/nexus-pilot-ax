@@ -49,6 +49,22 @@ export interface ChatResponse {
   }
 }
 
+export interface CalendarUpdateTarget {
+  policy_version: string
+  previous_execution_id: string
+  previous_document_version_id: string
+  calendar_event_key: string
+  external_event_id: string
+  expected_revision: number
+
+  previous_details: {
+    title: string
+    utc_start: string
+    utc_end: string
+    timezone_name: string
+  }
+}
+
 export interface CalendarProposal {
   id: string
   extraction_id: string
@@ -69,8 +85,11 @@ export interface CalendarProposal {
     timezone_name: string
     duration_minutes: number
     duration_source: string
-    action_type: 'create_calendar_event'
+    action_type:
+      | 'create_calendar_event'
+      | 'update_calendar_event'
     requires_approval: boolean
+    update_target?: CalendarUpdateTarget
   }
 
   created_at: string
@@ -150,8 +169,9 @@ function postJSON<T>(
   })
 }
 
-export async function uploadDocument(
+async function uploadSource(
   file: File,
+  documentId?: string,
 ): Promise<IngestionResponse> {
   if (file.size === 0) {
     throw new Error('The selected document is empty.')
@@ -170,7 +190,9 @@ export async function uploadDocument(
     body.append('file', file)
 
     return request<IngestionResponse>(
-      '/documents/pdf',
+      documentId
+        ? `/documents/${encodeURIComponent(documentId)}/versions/pdf`
+        : '/documents/pdf',
       {
         method: 'POST',
         body,
@@ -186,17 +208,124 @@ export async function uploadDocument(
     }
 
     return postJSON<IngestionResponse>(
-      '/documents',
-      {
-        source_name: file.name,
-        content,
-      },
+      documentId
+        ? `/documents/${encodeURIComponent(documentId)}/versions`
+        : '/documents',
+      documentId
+        ? { content }
+        : { source_name: file.name, content },
     )
   }
 
   throw new Error(
     'Only PDF and TXT documents are supported.',
   )
+}
+
+export function uploadDocument(
+  file: File,
+): Promise<IngestionResponse> {
+  return uploadSource(file)
+}
+
+export interface SourceVersionBinding {
+  documentId: string
+  versionId: string
+  versionNumber: number
+  contentSha256: string
+}
+
+export interface DocumentVersionDetail {
+  id: string
+  document_id: string
+  version_number: number
+  content_sha256: string
+  content: string
+  created_at: string
+}
+
+export function verifySourceRevision(
+  result: IngestionResponse,
+  current: SourceVersionBinding,
+): IngestionResponse {
+  if (
+    !result ||
+    result.document_id !== current.documentId ||
+    !result.version_id ||
+    !/^[a-f0-9]{64}$/.test(result.content_sha256)
+  ) {
+    throw new Error('Unexpected source revision binding.')
+  }
+
+  if (result.status === 'unchanged') {
+    if (
+      result.version_id !== current.versionId ||
+      result.version_number !== current.versionNumber ||
+      result.content_sha256 !== current.contentSha256
+    ) {
+      throw new Error('Inconsistent unchanged source response.')
+    }
+
+    return result
+  }
+
+  if (
+    result.status !== 'updated' ||
+    result.version_id === current.versionId ||
+    result.version_number !== current.versionNumber + 1
+  ) {
+    throw new Error(
+      'Unexpected source version. Check the latest source before proceeding.',
+    )
+  }
+
+  return result
+}
+
+export async function uploadDocumentVersion(
+  current: SourceVersionBinding,
+  file: File,
+): Promise<IngestionResponse> {
+  const result = await uploadSource(
+    file,
+    current.documentId,
+  )
+
+  return verifySourceRevision(result, current)
+}
+
+export async function refreshDocumentSource(
+  current: SourceVersionBinding,
+): Promise<IngestionResponse> {
+  const result = await request<IngestionResponse>(
+    `/documents/${encodeURIComponent(current.documentId)}/refresh`,
+    { method: 'POST' },
+  )
+
+  return verifySourceRevision(result, current)
+}
+
+export async function getLatestDocumentVersion(
+  documentId: string,
+): Promise<DocumentVersionDetail> {
+  const result = await request<DocumentVersionDetail>(
+    `/documents/${encodeURIComponent(documentId)}/versions/latest`,
+    { cache: 'no-store' },
+  )
+
+  if (
+    !result ||
+    result.document_id !== documentId ||
+    !result.id ||
+    !Number.isInteger(result.version_number) ||
+    result.version_number < 1 ||
+    !/^[a-f0-9]{64}$/.test(result.content_sha256) ||
+    typeof result.content !== 'string'
+  ) {
+    throw new Error('Unexpected latest source version.')
+  }
+
+  return result
 }
 
 export function submitURL(
@@ -433,6 +562,25 @@ export function verifyExecutionBinding(
     )
   }
 
+  if (proposal.payload.action_type === 'update_calendar_event') {
+    const target = proposal.payload.update_target
+
+    if (
+      !target ||
+      record.calendar_event_key !== target.calendar_event_key ||
+      record.document_version_id ===
+        target.previous_document_version_id ||
+      (
+        record.status === 'succeeded' &&
+        record.external_event_id !== target.external_event_id
+      )
+    ) {
+      throw new Error(
+        'Calendar update execution does not match the original event.',
+      )
+    }
+  }
+
   return record
 }
 
@@ -548,11 +696,88 @@ function verifySourceExtraction(
   return { quote, start, end }
 }
 
+interface PreviousCalendarAction {
+  proposal: CalendarProposal
+  execution: ExecutionRecord
+}
+
+function verifyUpdateTarget(
+  proposal: CalendarProposal,
+  previous: PreviousCalendarAction,
+): void {
+  const target = proposal.payload.update_target
+  const oldEvent = previous.proposal.payload
+  const execution = previous.execution
+
+  if (
+    proposal.payload.action_type !== 'update_calendar_event' ||
+    proposal.payload.requires_approval !== true ||
+    !target ||
+    target.policy_version !== '1.0.0' ||
+    target.previous_execution_id !== execution.id ||
+    target.previous_document_version_id !==
+      execution.document_version_id ||
+    target.calendar_event_key !== execution.calendar_event_key ||
+    target.external_event_id !== execution.external_event_id ||
+    target.expected_revision !== 1 ||
+    proposal.payload.duration_minutes !== oldEvent.duration_minutes ||
+    target.previous_details?.title !== oldEvent.title ||
+    target.previous_details?.utc_start !== oldEvent.utc_start ||
+    target.previous_details?.utc_end !== oldEvent.utc_end ||
+    target.previous_details?.timezone_name !== oldEvent.timezone_name
+  ) {
+    throw new Error(
+      'Update proposal does not match the previously verified calendar event.',
+    )
+  }
+}
+
+export async function planSourceUpdate(
+  current: SourceVersionBinding,
+  previousProposal: CalendarProposal,
+  previousExecution: ExecutionRecord,
+  onActivity: (activity: string) => void,
+): Promise<SourcePlanResult> {
+  verifyExecutionBinding(
+    previousExecution,
+    previousProposal,
+  )
+
+  if (
+    previousProposal.status !== 'approved' ||
+    previousProposal.payload.action_type !== 'create_calendar_event' ||
+    previousExecution.status !== 'succeeded' ||
+    previousExecution.attempt_count < 1 ||
+    previousExecution.calendar_event_key !== current.documentId ||
+    previousExecution.document_version_id === current.versionId ||
+    current.versionNumber < 2
+  ) {
+    throw new Error(
+      'Rescheduling requires a revised source and a previously verified creation.',
+    )
+  }
+
+  return planSourceEvent(
+    current.versionId,
+    current.contentSha256,
+    onActivity,
+    {
+      proposal: previousProposal,
+      execution: previousExecution,
+    },
+  )
+}
+
 export async function planSourceEvent(
   versionId: string,
   sourceHash: string,
   onActivity: (activity: string) => void,
+  previous?: PreviousCalendarAction,
 ): Promise<SourcePlanResult> {
+  const expectedAction = previous
+    ? 'update_calendar_event'
+    : 'create_calendar_event'
+
   const versionPath =
     `/document-versions/${encodeURIComponent(versionId)}`
 
@@ -612,9 +837,13 @@ export async function planSourceEvent(
       active.length === 1 &&
       active[0].proposal.status === 'pending_approval' &&
       active[0].proposal.payload.action_type ===
-        'create_calendar_event'
+        expectedAction
     ) {
       const { extraction, proposal } = active[0]
+
+      if (previous) {
+        verifyUpdateTarget(proposal, previous)
+      }
 
       return {
         proposal,
@@ -658,21 +887,38 @@ export async function planSourceEvent(
     sourceHash,
   )
 
-  onActivity('Preparing a source-bound calendar proposal…')
+  onActivity(
+    previous
+      ? 'Preparing a verified calendar update proposal…'
+      : 'Preparing a source-bound calendar proposal…',
+  )
+
+  const endpoint = previous
+    ? 'update-proposals'
+    : 'proposals'
 
   const proposal = await postJSON<CalendarProposal>(
-    `/extractions/${encodeURIComponent(extraction.id)}/proposals`,
-    {},
+    `/extractions/${encodeURIComponent(extraction.id)}/${endpoint}`,
+    previous
+      ? {
+          duration_minutes:
+            previous.proposal.payload.duration_minutes,
+        }
+      : {},
   )
 
   if (
     proposal.extraction_id !== extraction.id ||
     proposal.status !== 'pending_approval' ||
-    proposal.payload.action_type !== 'create_calendar_event'
+    proposal.payload.action_type !== expectedAction
   ) {
     throw new Error(
       'Unexpected source proposal response.',
     )
+  }
+
+  if (previous) {
+    verifyUpdateTarget(proposal, previous)
   }
 
   return {

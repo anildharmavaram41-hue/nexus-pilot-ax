@@ -533,3 +533,26 @@
     width: 100%;
   }
 }
+
+.source-revision-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.previous-event {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 14px;
+  margin-bottom: 16px;
+  border: 1px solid currentColor;
+  border-radius: 10px;
+}
+
+.previous-event p {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.6;
+}

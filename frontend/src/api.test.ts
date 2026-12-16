@@ -17,6 +17,7 @@ import {
   listExecutions,
   performExecutionOperation,
   planSourceEvent,
+  planSourceUpdate,
   refineProposal,
   submitURL,
   uploadDocument,
@@ -641,5 +642,260 @@ describe('Source-grounded action planning', () => {
     )
 
     expect(fetch).toHaveBeenCalledTimes(2)
+  })
+})
+
+
+describe('Change-aware update planning', () => {
+  const previousProposal: CalendarProposal = {
+    ...proposal,
+    status: 'approved',
+  }
+
+  const previousExecution: ExecutionRecord = {
+    ...execution,
+    status: 'succeeded',
+    attempt_count: 1,
+    external_event_id: 'calendar-event-1',
+  }
+
+  const current = {
+    documentId: 'document-1',
+    versionId: 'version-2',
+    versionNumber: 2,
+    contentSha256: 'c'.repeat(64),
+  }
+
+  const revisedQuote =
+    'Technical interview on January 11, 2027 at 4:00 PM Asia/Kolkata.'
+
+  const revisedExtraction: SourceExtraction = {
+    ...extraction,
+    id: 'extraction-2',
+    document_version_id: current.versionId,
+    source_sha256: current.contentSha256,
+
+    result: {
+      ...extraction.result,
+
+      candidate: {
+        ...extraction.result.candidate,
+        date_text: 'January 11, 2027',
+        time_text: '4:00 PM',
+        evidence: revisedQuote,
+      },
+
+      evidence_start: 0,
+      evidence_end: revisedQuote.length,
+    },
+  }
+
+  const update: CalendarProposal = {
+    ...proposal,
+    id: 'update-proposal-1',
+    extraction_id: revisedExtraction.id,
+    proposal_sha256: 'd'.repeat(64),
+
+    payload: {
+      ...proposal.payload,
+      action_type: 'update_calendar_event',
+      local_start: '2027-01-11T16:00:00+05:30',
+      local_end: '2027-01-11T16:30:00+05:30',
+      utc_start: '2027-01-11T10:30:00+00:00',
+      utc_end: '2027-01-11T11:00:00+00:00',
+      duration_source: 'explicit_request',
+
+      update_target: {
+        policy_version: '1.0.0',
+        previous_execution_id: previousExecution.id,
+        previous_document_version_id:
+          previousExecution.document_version_id,
+        calendar_event_key: current.documentId,
+        external_event_id: 'calendar-event-1',
+        expected_revision: 1,
+
+        previous_details: {
+          title: proposal.payload.title,
+          utc_start: proposal.payload.utc_start,
+          utc_end: proposal.payload.utc_end,
+          timezone_name: proposal.payload.timezone_name,
+        },
+      },
+    },
+  }
+
+  function planUpdate() {
+    return planSourceUpdate(
+      current,
+      previousProposal,
+      previousExecution,
+      vi.fn(),
+    )
+  }
+
+  it('prepares an update instead of another creation', async () => {
+    mockResponse([])
+    mockResponse(revisedExtraction, 201)
+    mockResponse(update, 201)
+
+    const result = await planUpdate()
+
+    expect(result.proposal).toEqual(update)
+    expect(result.reused).toBe(false)
+
+    expect(result.evidence).toEqual([
+      {
+        quote: revisedQuote,
+        start: 0,
+        end: revisedQuote.length,
+      },
+    ])
+
+    expect(fetch).toHaveBeenNthCalledWith(
+      3,
+      '/api/extractions/extraction-2/update-proposals',
+      expect.objectContaining({
+        method: 'POST',
+        body: JSON.stringify({
+          duration_minutes: 30,
+        }),
+      }),
+    )
+
+    expect(fetch).toHaveBeenCalledTimes(3)
+  })
+
+  it('reuses a correctly bound pending update proposal', async () => {
+    mockResponse([revisedExtraction])
+    mockResponse([update])
+
+    const result = await planUpdate()
+
+    expect(result.reused).toBe(true)
+    expect(result.proposal).toEqual(update)
+
+    for (const [, options] of vi.mocked(fetch).mock.calls) {
+      expect(options?.method).not.toBe('POST')
+    }
+
+    expect(fetch).toHaveBeenCalledTimes(2)
+  })
+
+  it('blocks rescheduling an uncertain execution', async () => {
+    await expect(
+      planSourceUpdate(
+        current,
+        previousProposal,
+        {
+          ...previousExecution,
+          status: 'uncertain',
+          external_event_id: null,
+        },
+        vi.fn(),
+      ),
+    ).rejects.toThrow(
+      'Rescheduling requires a revised source',
+    )
+
+    expect(fetch).not.toHaveBeenCalled()
+  })
+
+  it('blocks rescheduling a different logical document', async () => {
+    await expect(
+      planSourceUpdate(
+        {
+          ...current,
+          documentId: 'different-document',
+        },
+        previousProposal,
+        previousExecution,
+        vi.fn(),
+      ),
+    ).rejects.toThrow()
+
+    expect(fetch).not.toHaveBeenCalled()
+  })
+
+  it('blocks rescheduling the already executed source version', async () => {
+    await expect(
+      planSourceUpdate(
+        {
+          ...current,
+          versionId:
+            previousExecution.document_version_id,
+        },
+        previousProposal,
+        previousExecution,
+        vi.fn(),
+      ),
+    ).rejects.toThrow()
+
+    expect(fetch).not.toHaveBeenCalled()
+  })
+
+  it('rejects an update targeting a different external event', async () => {
+    mockResponse([])
+    mockResponse(revisedExtraction, 201)
+
+    mockResponse({
+      ...update,
+      payload: {
+        ...update.payload,
+        update_target: {
+          ...update.payload.update_target,
+          external_event_id: 'different-event',
+        },
+      },
+    }, 201)
+
+    await expect(
+      planUpdate(),
+    ).rejects.toThrow(
+      'Update proposal does not match',
+    )
+  })
+
+  it('rejects an unexpected previous event revision', async () => {
+    mockResponse([revisedExtraction])
+
+    mockResponse([
+      {
+        ...update,
+        payload: {
+          ...update.payload,
+          update_target: {
+            ...update.payload.update_target,
+            expected_revision: 2,
+          },
+        },
+      },
+    ])
+
+    await expect(
+      planUpdate(),
+    ).rejects.toThrow(
+      'Update proposal does not match',
+    )
+
+    expect(fetch).toHaveBeenCalledTimes(2)
+  })
+
+  it('does not substitute a creation proposal for an update', async () => {
+    mockResponse([])
+    mockResponse(revisedExtraction, 201)
+
+    mockResponse({
+      ...update,
+      payload: {
+        ...update.payload,
+        action_type: 'create_calendar_event',
+      },
+    }, 201)
+
+    await expect(
+      planUpdate(),
+    ).rejects.toThrow(
+      'Unexpected source proposal response.',
+    )
   })
 })
