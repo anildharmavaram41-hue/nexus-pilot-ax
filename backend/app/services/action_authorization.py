@@ -1,6 +1,6 @@
 import hmac
 import re
-from dataclasses import asdict, dataclass
+from dataclasses import dataclass
 from datetime import datetime
 from typing import Literal
 from uuid import UUID
@@ -29,8 +29,12 @@ from backend.app.services.action_persistence import (
     StaleSourceVersionError,
     calculate_proposal_hash,
 )
-from backend.app.services.action_planning import (
-    plan_calendar_action,
+from backend.app.services.action_update import (
+    UpdateProposalError,
+    build_update_payload,
+    details_from_payload,
+    load_previous_calendar_event,
+    serialize_calendar_plan,
 )
 
 
@@ -67,6 +71,101 @@ class ValidatedProposal:
     fingerprint: str
 
 
+def reconstruct_proposal_payload(
+    session: Session,
+    *,
+    proposal: ActionProposal,
+    document_id: UUID,
+    version: DocumentVersion,
+    verified_result: ExtractionResult,
+    now: datetime,
+) -> dict:
+
+    duration_source = proposal.payload.get(
+        "duration_source"
+    )
+
+    if duration_source == "policy_default":
+
+        duration = None
+
+    elif duration_source == "explicit_request":
+
+        duration = proposal.payload.get(
+            "duration_minutes"
+        )
+
+        if type(duration) is not int:
+
+            raise ActionIntegrityError(
+                "Invalid explicit duration"
+            )
+
+    else:
+
+        raise ActionIntegrityError(
+            "Invalid duration source"
+        )
+
+    desired_payload = serialize_calendar_plan(
+        verified_result,
+        now=now,
+        duration_minutes=duration,
+    )
+
+    action_type = proposal.payload.get(
+        "action_type"
+    )
+
+    if action_type == "create_calendar_event":
+
+        return desired_payload
+
+    if action_type != "update_calendar_event":
+
+        raise ActionIntegrityError(
+            "Unsupported action type"
+        )
+
+    # Independently reconstruct the update target
+    # using the previous confirmed execution.
+    #
+    # Never trust the target supplied inside the
+    # stored proposal without verification.
+
+    try:
+
+        previous_execution, previous_event = (
+            load_previous_calendar_event(
+                session,
+                document_id,
+                version,
+            )
+        )
+
+    except UpdateProposalError as exc:
+
+        raise ActionIntegrityError(
+            "Previous execution is not eligible "
+            "for update authorization"
+        ) from exc
+
+    if (
+        details_from_payload(desired_payload)
+        == previous_event.details
+    ):
+
+        raise ActionIntegrityError(
+            "Update proposal contains no event changes"
+        )
+
+    return build_update_payload(
+        desired_payload,
+        previous_execution,
+        previous_event,
+    )
+
+
 def validate_locked_proposal(
     session: Session,
     proposal_id: UUID,
@@ -98,14 +197,14 @@ def validate_locked_proposal(
     ).one_or_none()
 
     if binding is None:
+
         raise ProposalNotFoundError(
             "Action proposal not found"
         )
 
     document_id, version_id, extraction_id = binding
 
-    # Consistent lock order:
-    # document -> version -> extraction -> proposal.
+    # Preserve document-first lock ordering.
 
     locked_document = session.scalar(
         select(Document.id)
@@ -114,6 +213,7 @@ def validate_locked_proposal(
     )
 
     if locked_document is None:
+
         raise ActionIntegrityError(
             "Source document no longer exists"
         )
@@ -131,6 +231,7 @@ def validate_locked_proposal(
     )
 
     if latest_version_id != version_id:
+
         raise StaleSourceVersionError(
             "Proposal belongs to an outdated "
             "document version"
@@ -162,6 +263,7 @@ def validate_locked_proposal(
         or extraction.document_version_id != version_id
         or proposal.extraction_id != extraction_id
     ):
+
         raise ActionIntegrityError(
             "Proposal source binding is inconsistent"
         )
@@ -174,11 +276,13 @@ def validate_locked_proposal(
         actual_hash != version.content_sha256
         or actual_hash != extraction.source_sha256
     ):
+
         raise ActionIntegrityError(
             "Source content hash mismatch"
         )
 
     try:
+
         stored_result = ExtractionResult.model_validate(
             extraction.result
         )
@@ -189,6 +293,7 @@ def validate_locked_proposal(
         )
 
     except (ValidationError, ExtractionError) as exc:
+
         raise ActionIntegrityError(
             "Stored extraction failed evidence validation"
         ) from exc
@@ -197,6 +302,7 @@ def validate_locked_proposal(
         verified_result.model_dump(mode="json")
         != extraction.result
     ):
+
         raise ActionIntegrityError(
             "Stored extraction metadata is inconsistent"
         )
@@ -213,6 +319,7 @@ def validate_locked_proposal(
         actual_fingerprint,
         proposal.proposal_sha256,
     ):
+
         raise ActionIntegrityError(
             "Stored proposal fingerprint is inconsistent"
         )
@@ -224,51 +331,40 @@ def validate_locked_proposal(
             expected_sha256,
         )
     ):
+
         raise FingerprintMismatchError(
             "Supplied proposal fingerprint does not match"
         )
 
-    duration_source = proposal.payload.get(
-        "duration_source"
-    )
-
-    if duration_source == "policy_default":
-        duration = None
-
-    elif duration_source == "explicit_request":
-        duration = proposal.payload.get(
-            "duration_minutes"
-        )
-
-        if type(duration) is not int:
-            raise ActionIntegrityError(
-                "Invalid explicit duration"
-            )
-
-    else:
-        raise ActionIntegrityError(
-            "Invalid duration source"
-        )
-
-    rebuilt = plan_calendar_action(
-        verified_result,
+    rebuilt_payload = reconstruct_proposal_payload(
+        session,
+        proposal=proposal,
+        document_id=document_id,
+        version=version,
+        verified_result=verified_result,
         now=now,
-        duration_minutes=duration,
     )
 
-    rebuilt_payload = asdict(rebuilt)
+    # Compare canonical fingerprints as well as
+    # payload values. This also detects differences
+    # such as JSON true versus integer 1.
 
-    for field in (
-        "local_start",
-        "local_end",
-        "utc_start",
-        "utc_end",
-    ):
-        rebuilt_payload[field] = (
-            rebuilt_payload[field].isoformat()
+    rebuilt_fingerprint = calculate_proposal_hash(
+        extraction_id=extraction_id,
+        document_version_id=version_id,
+        source_sha256=actual_hash,
+        extraction_result=extraction.result,
+        payload=rebuilt_payload,
+    )
+
+    if (
+        rebuilt_payload != proposal.payload
+        or not hmac.compare_digest(
+            rebuilt_fingerprint,
+            actual_fingerprint,
         )
+    ):
 
-    if rebuilt_payload != proposal.payload:
         raise ActionIntegrityError(
             "Proposal payload failed reconstruction"
         )
@@ -291,6 +387,7 @@ def authorize_action(
 ) -> AuthorizationResult:
 
     if decision not in ("approved", "rejected"):
+
         raise AuthorizationError(
             "Invalid authorization decision"
         )
@@ -299,6 +396,7 @@ def authorize_action(
         r"[0-9a-f]{64}",
         expected_sha256,
     ):
+
         raise FingerprintMismatchError(
             "Invalid proposal fingerprint format"
         )
@@ -325,6 +423,7 @@ def authorize_action(
         )
 
         if proposal.status == "superseded":
+
             raise AuthorizationConflictError(
                 "Superseded proposals cannot be authorized"
             )
@@ -335,11 +434,13 @@ def authorize_action(
                 existing.proposal_sha256 != fingerprint
                 or existing.decision != proposal.status
             ):
+
                 raise ActionIntegrityError(
                     "Stored authorization is inconsistent"
                 )
 
             if existing.decision != decision:
+
                 raise AuthorizationConflictError(
                     "Proposal already has a different decision"
                 )
@@ -353,6 +454,7 @@ def authorize_action(
             )
 
         if proposal.status != "pending_approval":
+
             raise AuthorizationConflictError(
                 "Proposal is not awaiting authorization"
             )
@@ -365,6 +467,7 @@ def authorize_action(
 
         session.add(record)
         proposal.status = decision
+
         session.flush()
 
         return AuthorizationResult(
