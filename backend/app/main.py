@@ -24,6 +24,9 @@ from backend.app.api.chat import (
 from backend.app.api.instructions import (
     router as instructions_router,
 )
+from backend.app.api.refinements import (
+    router as refinements_router,
+)
 
 
 app = FastAPI(
@@ -44,6 +47,7 @@ app.include_router(actions_router)
 app.include_router(executions_router)
 app.include_router(chat_router)
 app.include_router(instructions_router)
+app.include_router(refinements_router)
 
 
 @app.get("/")
