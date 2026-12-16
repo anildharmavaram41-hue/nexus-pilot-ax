@@ -47,6 +47,8 @@ import type {
   ExecutionRecord,
 } from './api'
 
+import { isDirectScheduleRequest } from './intent'
+
 import './App.css'
 import './Conversation.css'
 
@@ -902,7 +904,7 @@ function App() {
         const result = await askSource(
           currentSource.versionId,
           question,
-          messages,
+          source ? messages : [],
         )
 
         if (
@@ -929,7 +931,7 @@ function App() {
           evidence: result.result.evidence,
           source: result.source,
         }
-      } else {
+      } else if (isDirectScheduleRequest(question)) {
         setActivity('Preparing your calendar proposal…')
 
         submittingInstruction = true
@@ -946,6 +948,17 @@ function App() {
           content:
             'Your calendar proposal is ready. Review the details below.',
           proposal: result.proposal,
+        }
+      } else {
+        reply = {
+          id: ++nextMessageId.current,
+          role: 'assistant',
+          content:
+            'I can help you understand documents and public links, ' +
+            'or prepare calendar proposals. ' +
+            'Attach a source to ask questions about it, ' +
+            'or describe an event you would like to schedule. ' +
+            'General knowledge chat is not supported yet.',
         }
       }
 
