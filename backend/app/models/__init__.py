@@ -10,6 +10,9 @@ from backend.app.models.action_authorization import (
 from backend.app.models.action_execution import (
     ActionExecution,
 )
+from backend.app.models.url_source import (
+    URLSourceSnapshot,
+)
 
 
 __all__ = [
@@ -19,4 +22,5 @@ __all__ = [
     "ActionProposal",
     "ActionAuthorization",
     "ActionExecution",
+    "URLSourceSnapshot",
 ]
