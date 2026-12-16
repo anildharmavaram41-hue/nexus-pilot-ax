@@ -3,10 +3,15 @@ from dataclasses import dataclass
 from typing import Literal
 from uuid import UUID
 
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
-from backend.app.models import Document, DocumentVersion
+from backend.app.models import (
+    ActionProposal,
+    Document,
+    DocumentVersion,
+    EventExtraction,
+)
 
 
 class DocumentNotFoundError(Exception):
@@ -48,6 +53,7 @@ def build_result(
     version: DocumentVersion,
     status: Literal["created", "updated", "unchanged"],
 ) -> IngestionResult:
+
     return IngestionResult(
         document_id=version.document_id,
         version_id=version.id,
@@ -62,6 +68,7 @@ def create_document(
     source_name: str,
     content: str,
 ) -> IngestionResult:
+
     source_name = source_name.strip()
 
     if not source_name or len(source_name) > 255:
@@ -96,11 +103,50 @@ def create_document(
     return build_result(version, "created")
 
 
+def supersede_outdated_proposals(
+    session: Session,
+    document_id: UUID,
+    current_version_number: int,
+) -> None:
+
+    # The caller must already hold the parent document lock.
+    outdated_extraction_ids = (
+        select(EventExtraction.id)
+        .join(
+            DocumentVersion,
+            EventExtraction.document_version_id
+            == DocumentVersion.id,
+        )
+        .where(
+            DocumentVersion.document_id == document_id,
+            DocumentVersion.version_number
+            < current_version_number,
+        )
+    )
+
+    session.execute(
+        update(ActionProposal)
+        .where(
+            ActionProposal.extraction_id.in_(
+                outdated_extraction_ids
+            ),
+            ActionProposal.status.in_(
+                ("pending_approval", "approved")
+            ),
+        )
+        .values(status="superseded")
+        .execution_options(
+            synchronize_session="fetch"
+        )
+    )
+
+
 def add_document_version(
     session: Session,
     document_id: UUID,
     content: str,
 ) -> IngestionResult:
+
     validate_content(content)
 
     content_hash = calculate_content_hash(content)
@@ -132,6 +178,7 @@ def add_document_version(
             "Document has no version history"
         )
 
+    # Identical submissions must not invalidate approvals.
     if (
         latest_version.content_sha256 == content_hash
         and latest_version.content == content
@@ -150,6 +197,14 @@ def add_document_version(
 
     session.add(new_version)
     session.flush()
+
+    # Invalidate older proposals atomically with
+    # the creation of the new document version.
+    supersede_outdated_proposals(
+        session=session,
+        document_id=document_id,
+        current_version_number=new_version.version_number,
+    )
 
     return build_result(
         new_version,

@@ -4,6 +4,9 @@ from backend.app.models.document import (
 )
 from backend.app.models.extraction import EventExtraction
 from backend.app.models.action_proposal import ActionProposal
+from backend.app.models.action_authorization import (
+    ActionAuthorization,
+)
 
 
 __all__ = [
@@ -11,4 +14,5 @@ __all__ = [
     "DocumentVersion",
     "EventExtraction",
     "ActionProposal",
+    "ActionAuthorization",
 ]
