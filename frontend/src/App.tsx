@@ -33,6 +33,8 @@ import {
   getExecution,
   performExecutionOperation,
   verifyExecutionBinding,
+  planSourceEvent,
+  isSourceScheduleRequest,
   submitURL,
   uploadDocument,
 } from './api'
@@ -54,6 +56,7 @@ interface ActiveSource {
   documentId: string
   versionId: string
   versionNumber: number
+  contentSha256: string
   name: string
   url?: string
 }
@@ -61,6 +64,7 @@ interface ActiveSource {
 interface ConversationMessage extends ChatMessage {
   id: number
   evidence?: ChatEvidence[]
+  evidenceLabel?: string
   source?: ChatResponse['source']
   proposal?: CalendarProposal
 }
@@ -207,7 +211,14 @@ function ProposalPreview({
 
         <div>
           <dt>Duration</dt>
-          <dd>{event.duration_minutes} minutes</dd>
+          <dd>
+            {event.duration_minutes} minutes
+            {event.duration_source === 'policy_default' && (
+              <small className="duration-default">
+                Default duration — adjustable before approval
+              </small>
+            )}
+          </dd>
         </div>
       </dl>
 
@@ -722,8 +733,21 @@ function App() {
     }
   }
 
-  async function sendMessage() {
-    if (!canSend || sending.current) return
+  async function sendMessage(
+    override?: string,
+  ) {
+    if (sending.current || busy) return
+
+    if (override) {
+      if (
+        !source ||
+        proposal ||
+        proposalUncertain ||
+        instructionUncertain
+      ) return
+    } else if (!canSend) {
+      return
+    }
 
     const hasLink = showLink && sourceUrl.trim()
 
@@ -733,8 +757,22 @@ function App() {
     }
 
     const question =
+      override ||
       message.trim() ||
       'What is this source about?'
+
+    if (
+      !proposal &&
+      !source &&
+      !attachment &&
+      !hasLink &&
+      isSourceScheduleRequest(question)
+    ) {
+      setError(
+        'Attach a document or add a link before scheduling its event.',
+      )
+      return
+    }
 
     sending.current = true
     setBusy(true)
@@ -756,6 +794,7 @@ function App() {
           documentId: result.document_id,
           versionId: result.version_id,
           versionNumber: result.version_number,
+          contentSha256: result.content_sha256,
           name: attachment.name,
         }
 
@@ -770,6 +809,7 @@ function App() {
           documentId: result.document_id,
           versionId: result.version_id,
           versionNumber: result.version_number,
+          contentSha256: result.content_sha256,
           name: sourceUrl.trim(),
           url: sourceUrl.trim(),
         }
@@ -818,6 +858,44 @@ function App() {
             'I have updated the meeting duration. Please review the revised proposal.',
           proposal: replacement,
         }
+      } else if (
+        currentSource &&
+        isSourceScheduleRequest(question)
+      ) {
+        const result = await planSourceEvent(
+          currentSource.versionId,
+          currentSource.contentSha256,
+          setActivity,
+        )
+
+        setProposal(result.proposal)
+
+        const defaultDuration =
+          result.proposal.payload.duration_source ===
+          'policy_default'
+
+        reply = {
+          id: ++nextMessageId.current,
+          role: 'assistant',
+          content:
+            (
+              result.reused
+                ? 'I found an existing pending proposal for this source. '
+                : 'I prepared a calendar proposal from your original source. '
+            ) +
+            (
+              defaultDuration
+                ? 'The duration is a planning default. You can adjust it before approving. '
+                : ''
+            ) +
+            'Review the details before approval.',
+          evidence: result.evidence,
+          evidenceLabel:
+            currentSource.name +
+            ' · Version ' +
+            currentSource.versionNumber,
+          proposal: result.proposal,
+        }
       } else if (currentSource) {
         setActivity('Understanding your question…')
 
@@ -829,7 +907,9 @@ function App() {
 
         if (
           result.source.document_version_id !==
-          currentSource.versionId
+          currentSource.versionId ||
+          result.source.source_sha256 !==
+            currentSource.contentSha256
         ) {
           throw new Error(
             'The answer references an unexpected source version.',
@@ -1025,6 +1105,22 @@ function App() {
 
                 <strong>{source.name}</strong>
               </div>
+
+              {!proposal && (
+                <button
+                  type="button"
+                  className="source-action-button"
+                  disabled={busy || Boolean(message.trim())}
+                  onClick={() =>
+                    void sendMessage(
+                      'Schedule this event on my calendar.',
+                    )
+                  }
+                >
+                  <CalendarDays size={16} />
+                  Prepare calendar proposal
+                </button>
+              )}
             </div>
           )}
 
@@ -1079,6 +1175,13 @@ function App() {
                             Version {entry.source.version_number}
                           </div>
                         )}
+
+                        {!entry.source &&
+                          entry.evidenceLabel && (
+                            <div className="evidence-source">
+                              {entry.evidenceLabel}
+                            </div>
+                          )}
 
                         {entry.source?.url_source &&
                           entry.source.url_source.final_url

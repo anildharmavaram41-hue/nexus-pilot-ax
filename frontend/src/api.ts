@@ -435,3 +435,249 @@ export function verifyExecutionBinding(
 
   return record
 }
+
+
+export interface SourceExtraction {
+  id: string
+  document_version_id: string
+  source_sha256: string
+  provider: string
+  model_name: string
+  pipeline_version: string
+
+  result: {
+    status:
+      | 'evidence_matched'
+      | 'needs_review'
+      | 'no_event'
+      | 'ambiguous'
+
+    candidate: {
+      state: 'candidate' | 'no_event' | 'ambiguous'
+      title: string | null
+      date_text: string | null
+      time_text: string | null
+      timezone_text: string | null
+      evidence: string | null
+    }
+
+    evidence_start: number | null
+    evidence_end: number | null
+    missing_fields: string[]
+  }
+
+  created_at: string
+}
+
+export interface SourcePlanResult {
+  proposal: CalendarProposal
+  evidence: ChatEvidence[]
+  reused: boolean
+}
+
+export function isSourceScheduleRequest(
+  message: string,
+): boolean {
+  const normalized = message
+    .trim()
+    .toLowerCase()
+    .replace(/[.!?]+$/, '')
+    .replace(/\\s+/g, ' ')
+
+  return /^(please )?(schedule|add) (this|the) (interview|meeting|appointment|event)( (on|to) (my|the) calendar)?$/.test(
+    normalized,
+  )
+}
+
+function verifySourceExtraction(
+  extraction: SourceExtraction,
+  versionId: string,
+  sourceHash: string,
+): ChatEvidence {
+  if (
+    extraction.document_version_id !== versionId ||
+    extraction.source_sha256 !== sourceHash
+  ) {
+    throw new Error(
+      'Extraction does not match the selected source.',
+    )
+  }
+
+  const result = extraction.result
+
+  if (result.status === 'no_event') {
+    throw new Error(
+      'No schedulable event was found in this source.',
+    )
+  }
+
+  if (result.status === 'ambiguous') {
+    throw new Error(
+      'The source contains ambiguous event information.',
+    )
+  }
+
+  if (result.status === 'needs_review') {
+    throw new Error(
+      'The source is missing required event information: ' +
+      result.missing_fields.join(', '),
+    )
+  }
+
+  const quote = result.candidate.evidence
+  const start = result.evidence_start
+  const end = result.evidence_end
+
+  if (
+    result.status !== 'evidence_matched' ||
+    result.candidate.state !== 'candidate' ||
+    result.missing_fields.length !== 0 ||
+    !quote ||
+    typeof start !== 'number' ||
+    typeof end !== 'number' ||
+    !Number.isInteger(start) ||
+    !Number.isInteger(end) ||
+    start < 0 ||
+    end - start !== Array.from(quote).length
+  ) {
+    throw new Error(
+      'The event does not have valid source evidence.',
+    )
+  }
+
+  return { quote, start, end }
+}
+
+export async function planSourceEvent(
+  versionId: string,
+  sourceHash: string,
+  onActivity: (activity: string) => void,
+): Promise<SourcePlanResult> {
+  const versionPath =
+    `/document-versions/${encodeURIComponent(versionId)}`
+
+  onActivity('Checking previous source extractions…')
+
+  const extractions = await request<SourceExtraction[]>(
+    `${versionPath}/extractions`,
+    { cache: 'no-store' },
+  )
+
+  if (!Array.isArray(extractions)) {
+    throw new Error('Invalid extraction history.')
+  }
+
+  const existing: {
+    extraction: SourceExtraction
+    proposal: CalendarProposal
+  }[] = []
+
+  for (const extraction of extractions) {
+    if (
+      extraction.document_version_id !== versionId ||
+      extraction.source_sha256 !== sourceHash
+    ) {
+      throw new Error(
+        'Unexpected extraction history.',
+      )
+    }
+
+    const proposals = await request<CalendarProposal[]>(
+      `/extractions/${encodeURIComponent(extraction.id)}/proposals`,
+      { cache: 'no-store' },
+    )
+
+    if (!Array.isArray(proposals)) {
+      throw new Error('Invalid proposal history.')
+    }
+
+    for (const proposal of proposals) {
+      if (proposal.extraction_id !== extraction.id) {
+        throw new Error('Unexpected proposal binding.')
+      }
+
+      existing.push({ extraction, proposal })
+    }
+  }
+
+  // Do not create another proposal if this version
+  // already has an unresolved or completed action.
+
+  if (existing.length > 0) {
+    const active = existing.filter(
+      ({ proposal }) => proposal.status !== 'superseded',
+    )
+
+    if (
+      active.length === 1 &&
+      active[0].proposal.status === 'pending_approval' &&
+      active[0].proposal.payload.action_type ===
+        'create_calendar_event'
+    ) {
+      const { extraction, proposal } = active[0]
+
+      return {
+        proposal,
+        evidence: [
+          verifySourceExtraction(
+            extraction,
+            versionId,
+            sourceHash,
+          ),
+        ],
+        reused: true,
+      }
+    }
+
+    throw new Error(
+      'This source version already has an action history. ' +
+      'Review its existing proposal before creating another.',
+    )
+  }
+
+  // Reuse a previously persisted, evidence-matched
+  // extraction if one exists.
+
+  let extraction = extractions.find(
+    (record) =>
+      record.result.status === 'evidence_matched',
+  )
+
+  if (!extraction) {
+    onActivity('Extracting event details from the original source…')
+
+    extraction = await request<SourceExtraction>(
+      `${versionPath}/extractions`,
+      { method: 'POST' },
+    )
+  }
+
+  const evidence = verifySourceExtraction(
+    extraction,
+    versionId,
+    sourceHash,
+  )
+
+  onActivity('Preparing a source-bound calendar proposal…')
+
+  const proposal = await postJSON<CalendarProposal>(
+    `/extractions/${encodeURIComponent(extraction.id)}/proposals`,
+    {},
+  )
+
+  if (
+    proposal.extraction_id !== extraction.id ||
+    proposal.status !== 'pending_approval' ||
+    proposal.payload.action_type !== 'create_calendar_event'
+  ) {
+    throw new Error(
+      'Unexpected source proposal response.',
+    )
+  }
+
+  return {
+    proposal,
+    evidence: [evidence],
+    reused: false,
+  }
+}
