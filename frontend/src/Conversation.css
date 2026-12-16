@@ -320,3 +320,89 @@
     padding: 16px;
   }
 }
+
+
+/* Interactive proposals and persistent navigation */
+
+.app-header {
+  position: sticky;
+  top: 0;
+  z-index: 20;
+  background: var(--background);
+}
+
+.proposal-actions {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+  margin-top: 18px;
+}
+
+.approve-button,
+.reject-button {
+  min-height: 42px;
+  padding: 10px 16px;
+  border-radius: 9px;
+  font-size: 13px;
+  font-weight: 550;
+}
+
+.approve-button {
+  background: var(--accent);
+  color: #ffffff;
+  border: 1px solid var(--accent);
+}
+
+.approve-button:hover:not(:disabled) {
+  background: var(--accent-hover);
+}
+
+.reject-button {
+  background: var(--surface);
+  color: var(--text-primary);
+  border: 1px solid var(--border);
+}
+
+.reject-button:hover:not(:disabled) {
+  background: var(--surface-hover);
+}
+
+.approve-button:disabled,
+.reject-button:disabled {
+  opacity: 0.45;
+}
+
+.proposal-recovery {
+  width: 100%;
+  padding: 14px 16px;
+  margin-bottom: 16px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--surface-muted);
+}
+
+.proposal-recovery p {
+  margin: 0 0 12px;
+  font-size: 13px;
+  line-height: 1.6;
+}
+
+.has-conversation .composer textarea {
+  min-height: 44px;
+}
+
+.evidence-panel summary::after {
+  content: '+';
+  margin-left: auto;
+  font-size: 16px;
+}
+
+.evidence-panel[open] summary::after {
+  content: '−';
+}
+
+@media (max-width: 400px) {
+  .proposal-actions {
+    grid-template-columns: 1fr;
+  }
+}

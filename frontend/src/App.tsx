@@ -24,6 +24,10 @@ import {
   ApiError,
   askSource,
   createInstruction,
+  refineProposal,
+  authorizeProposal,
+  getProposal,
+  listProposals,
   submitURL,
   uploadDocument,
 } from './api'
@@ -139,8 +143,18 @@ function formatDateTime(
 
 function ProposalPreview({
   proposal,
+  isCurrent,
+  disabled,
+  uncertain,
+  onDecision,
 }: {
   proposal: CalendarProposal
+  isCurrent: boolean
+  disabled: boolean
+  uncertain: boolean
+  onDecision: (
+    decision: 'approved' | 'rejected'
+  ) => void
 }) {
   const event = proposal.payload
 
@@ -194,14 +208,51 @@ function ProposalPreview({
       <div className="proposal-status">
         <ShieldCheck size={18} />
         <span>
-          Pending approval — not executed
+          {uncertain && isCurrent
+            ? 'Last confirmed: '
+            : ''}
+          {{
+            pending_approval:
+              'Pending approval — not executed',
+            approved:
+              'Approved — execution not started',
+            rejected:
+              'Rejected',
+            superseded:
+              'Superseded by a newer proposal',
+          }[proposal.status]}
         </span>
       </div>
 
-      <p className="proposal-note">
-        Approval and execution controls will
-        be connected in the next integration.
-      </p>
+      {isCurrent &&
+        proposal.status === 'pending_approval' && (
+          <>
+            <p className="proposal-note">
+              Adjust the duration in the conversation
+              or approve these exact details.
+            </p>
+
+            <div className="proposal-actions">
+              <button
+                type="button"
+                className="reject-button"
+                disabled={disabled}
+                onClick={() => onDecision('rejected')}
+              >
+                Reject
+              </button>
+
+              <button
+                type="button"
+                className="approve-button"
+                disabled={disabled}
+                onClick={() => onDecision('approved')}
+              >
+                Approve proposal
+              </button>
+            </div>
+          </>
+        )}
     </article>
   )
 }
@@ -226,6 +277,9 @@ function App() {
   const [proposal, setProposal] =
     useState<CalendarProposal | null>(null)
 
+  const [proposalUncertain, setProposalUncertain] =
+    useState(false)
+
   const [busy, setBusy] = useState(false)
   const [activity, setActivity] = useState('')
   const [error, setError] = useState('')
@@ -249,7 +303,8 @@ function App() {
 
   const canSend =
     !busy &&
-    !proposal &&
+    (!proposal || proposal.status === 'pending_approval') &&
+    !proposalUncertain &&
     !instructionUncertain &&
     Boolean(
       message.trim() ||
@@ -348,6 +403,158 @@ function App() {
     setError('')
     setActivity('')
     setInstructionUncertain(false)
+    setProposalUncertain(false)
+  }
+
+  function updateProposal(updated: CalendarProposal) {
+    setProposal(updated)
+
+    setMessages((previous) =>
+      previous.map((entry) =>
+        entry.proposal?.id === updated.id
+          ? { ...entry, proposal: updated }
+          : entry,
+      ),
+    )
+  }
+
+  function handleProposalFailure(failure: unknown) {
+    const confirmedValidationFailure =
+      failure instanceof ApiError &&
+      failure.status === 422
+
+    if (!confirmedValidationFailure) {
+      setProposalUncertain(true)
+    }
+
+    setError(
+      failure instanceof Error
+        ? failure.message
+        : 'Could not confirm the proposal outcome.',
+    )
+  }
+
+  async function decideProposal(
+    decision: 'approved' | 'rejected',
+  ) {
+    if (
+      !proposal ||
+      proposal.status !== 'pending_approval' ||
+      sending.current ||
+      proposalUncertain
+    ) return
+
+    const current = proposal
+
+    sending.current = true
+    setBusy(true)
+    setError('')
+    setActivity('Recording your decision…')
+
+    try {
+      const result = await authorizeProposal(
+        current,
+        decision,
+      )
+
+      if (
+        result.proposal_id !== current.id ||
+        result.proposal_sha256 !==
+          current.proposal_sha256 ||
+        result.decision !== decision
+      ) {
+        throw new Error(
+          'Unexpected authorization response.',
+        )
+      }
+
+      updateProposal({
+        ...current,
+        status: result.decision,
+      })
+    } catch (failure) {
+      handleProposalFailure(failure)
+    } finally {
+      sending.current = false
+      setBusy(false)
+      setActivity('')
+    }
+  }
+
+  async function checkProposalStatus() {
+    if (!proposal || sending.current) return
+
+    const current = proposal
+
+    sending.current = true
+    setBusy(true)
+    setError('')
+    setActivity('Checking stored proposal status…')
+
+    try {
+      const stored = await getProposal(current.id)
+
+      if (
+        stored.id !== current.id ||
+        stored.proposal_sha256 !==
+          current.proposal_sha256 ||
+        stored.extraction_id !== current.extraction_id
+      ) {
+        throw new Error(
+          'Unexpected stored proposal identity.',
+        )
+      }
+
+      if (stored.status === 'superseded') {
+        const records = await listProposals(
+          stored.extraction_id,
+        )
+
+        const active = records.filter((record) =>
+          record.id !== stored.id &&
+          record.extraction_id === stored.extraction_id &&
+          (
+            record.status === 'pending_approval' ||
+            record.status === 'approved'
+          ),
+        )
+
+        if (active.length > 1) {
+          throw new Error(
+            'Multiple active proposals require manual review.',
+          )
+        }
+
+        updateProposal(stored)
+
+        if (active.length === 1) {
+          const replacement = active[0]
+
+          setProposal(replacement)
+
+          setMessages((previous) => [
+            ...previous,
+            {
+              id: ++nextMessageId.current,
+              role: 'assistant',
+              content:
+                'Recovered the active replacement proposal.',
+              proposal: replacement,
+            },
+          ])
+        }
+      } else {
+        updateProposal(stored)
+      }
+
+      setProposalUncertain(false)
+    } catch (failure) {
+      handleProposalFailure(failure)
+    } finally {
+      sending.current = false
+      setBusy(false)
+      setActivity('')
+    }
   }
 
   async function sendMessage() {
@@ -370,6 +577,7 @@ function App() {
 
     let currentSource = source
     let submittingInstruction = false
+    let submittingRefinement = false
 
     try {
       if (attachment) {
@@ -408,7 +616,44 @@ function App() {
 
       let reply: ConversationMessage
 
-      if (currentSource) {
+      if (proposal) {
+        submittingRefinement = true
+        setActivity('Refining your proposal…')
+
+        const result = await refineProposal(
+          proposal,
+          question,
+        )
+
+        const replacement = result.proposal
+
+        if (
+          result.superseded_proposal_id !== proposal.id ||
+          replacement.id === proposal.id ||
+          replacement.extraction_id !== proposal.extraction_id ||
+          replacement.proposal_sha256 === proposal.proposal_sha256 ||
+          replacement.status !== 'pending_approval'
+        ) {
+          throw new Error(
+            'Unexpected proposal refinement response.',
+          )
+        }
+
+        updateProposal({
+          ...proposal,
+          status: 'superseded',
+        })
+
+        setProposal(replacement)
+
+        reply = {
+          id: ++nextMessageId.current,
+          role: 'assistant',
+          content:
+            'I have updated the meeting duration. Please review the revised proposal.',
+          proposal: replacement,
+        }
+      } else if (currentSource) {
         setActivity('Understanding your question…')
 
         const result = await askSource(
@@ -473,6 +718,11 @@ function App() {
 
       setMessage('')
     } catch (failure) {
+      if (submittingRefinement) {
+        handleProposalFailure(failure)
+        return
+      }
+
       const uncertain =
         submittingInstruction &&
         (
@@ -521,6 +771,7 @@ function App() {
             <button
               type="button"
               className="new-chat-button"
+              aria-label="New chat"
               onClick={resetConversation}
               disabled={busy}
             >
@@ -683,6 +934,14 @@ function App() {
                   {entry.proposal && (
                     <ProposalPreview
                       proposal={entry.proposal}
+                      isCurrent={
+                        proposal?.id === entry.proposal.id
+                      }
+                      disabled={busy || proposalUncertain}
+                      uncertain={proposalUncertain}
+                      onDecision={(decision) =>
+                        void decideProposal(decision)
+                      }
                     />
                   )}
                 </article>
@@ -709,6 +968,24 @@ function App() {
               role="alert"
             >
               {error}
+            </div>
+          )}
+
+          {proposalUncertain && (
+            <div className="proposal-recovery">
+              <p>
+                Check the stored proposal before
+                attempting another action.
+              </p>
+
+              <button
+                type="button"
+                className="reject-button"
+                disabled={busy}
+                onClick={() => void checkProposalStatus()}
+              >
+                Check proposal status
+              </button>
             </div>
           )}
 
@@ -788,18 +1065,24 @@ function App() {
               aria-label="Your message"
               placeholder={
                 proposal
-                  ? 'Proposal created. Start a new chat to continue.'
+                  ? proposal.status === 'pending_approval'
+                    ? 'Adjust the duration, e.g. make it 90 minutes…'
+                    : 'Decision recorded. Start a new chat to continue.'
                   : source
                     ? 'Ask a follow-up question…'
                     : 'Attach a source or describe a calendar event…'
               }
               disabled={
                 busy ||
-                Boolean(proposal) ||
+                Boolean(
+                  proposal &&
+                  proposal.status !== 'pending_approval'
+                ) ||
+                proposalUncertain ||
                 instructionUncertain
               }
-              rows={3}
-              maxLength={4000}
+              rows={inConversation ? 1 : 3}
+              maxLength={proposal ? 400 : 4000}
             />
 
             <div className="composer-toolbar">

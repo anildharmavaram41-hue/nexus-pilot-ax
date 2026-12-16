@@ -262,3 +262,59 @@ export function createInstruction(
     { instruction },
   )
 }
+
+
+export interface RefinementResponse {
+  superseded_proposal_id: string
+  proposal: CalendarProposal
+}
+
+export interface AuthorizationResponse {
+  id: string
+  proposal_id: string
+  proposal_sha256: string
+  decision: 'approved' | 'rejected'
+  created_at: string
+}
+
+export function refineProposal(
+  proposal: CalendarProposal,
+  message: string,
+): Promise<RefinementResponse> {
+  return postJSON<RefinementResponse>(
+    `/proposals/${encodeURIComponent(proposal.id)}/refine`,
+    {
+      expected_sha256: proposal.proposal_sha256,
+      message,
+    },
+  )
+}
+
+export function authorizeProposal(
+  proposal: CalendarProposal,
+  decision: 'approved' | 'rejected',
+): Promise<AuthorizationResponse> {
+  return postJSON<AuthorizationResponse>(
+    `/proposals/${encodeURIComponent(proposal.id)}/authorization`,
+    {
+      expected_sha256: proposal.proposal_sha256,
+      decision,
+    },
+  )
+}
+
+export function getProposal(
+  proposalId: string,
+): Promise<CalendarProposal> {
+  return request<CalendarProposal>(
+    `/proposals/${encodeURIComponent(proposalId)}`,
+  )
+}
+
+export function listProposals(
+  extractionId: string,
+): Promise<CalendarProposal[]> {
+  return request<CalendarProposal[]>(
+    `/extractions/${encodeURIComponent(extractionId)}/proposals`,
+  )
+}
