@@ -257,7 +257,7 @@ describe('NexusPilot agentic workflows', () => {
 
     expect(
       await screen.findByText(
-        'Superseded by a newer proposal',
+        'Superseded — no longer actionable',
       ),
     ).toBeInTheDocument()
 
@@ -379,7 +379,15 @@ describe('NexusPilot agentic workflows', () => {
 
     expect(
       screen.getByText('calendar-event-1'),
-    ).toBeInTheDocument()
+    ).not.toBeVisible()
+
+    await user.click(
+      screen.getByText('Technical execution details'),
+    )
+
+    expect(
+      screen.getByText('calendar-event-1'),
+    ).toBeVisible()
 
     expect(
       screen.getByText('Attempts: 1'),
@@ -457,7 +465,15 @@ describe('NexusPilot agentic workflows', () => {
 
     expect(
       screen.getByText('calendar-event-1'),
-    ).toBeInTheDocument()
+    ).not.toBeVisible()
+
+    await user.click(
+      screen.getByText('Technical execution details'),
+    )
+
+    expect(
+      screen.getByText('calendar-event-1'),
+    ).toBeVisible()
 
     expect(
       requestCount(
@@ -990,7 +1006,7 @@ describe('Change-aware rescheduling workflows', () => {
 
     expect(
       screen.getByText(
-        'Superseded by a newer proposal',
+        'Superseded — no longer actionable',
       ),
     ).toBeInTheDocument()
 
@@ -1018,7 +1034,7 @@ describe('Change-aware rescheduling workflows', () => {
     ).toBeInTheDocument()
 
     expect(
-      screen.getByText('Proposed revised details'),
+      screen.getByText('Proposed revised schedule'),
     ).toBeInTheDocument()
 
     expect(
@@ -1064,7 +1080,15 @@ describe('Change-aware rescheduling workflows', () => {
 
     expect(
       screen.getByText('calendar-event-1'),
-    ).toBeInTheDocument()
+    ).not.toBeVisible()
+
+    await user.click(
+      screen.getByText('Technical execution details'),
+    )
+
+    expect(
+      screen.getByText('calendar-event-1'),
+    ).toBeVisible()
 
     expect(
       requestCount(

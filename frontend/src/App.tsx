@@ -226,9 +226,13 @@ function ProposalPreview({
             {event.update_target.previous_details.timezone_name}
           </p>
 
-          <span className="eyebrow">
-            Proposed revised details
-          </span>
+        </div>
+      )}
+
+      {event.update_target && (
+        <div className="revised-event-heading">
+          <CalendarDays size={16} />
+          <strong>Proposed revised schedule</strong>
         </div>
       )}
 
@@ -285,7 +289,7 @@ function ProposalPreview({
             rejected:
               'Rejected',
             superseded:
-              'Superseded by a newer proposal',
+              'Superseded — no longer actionable',
           }[proposal.status]}
         </span>
       </div>
@@ -1361,7 +1365,15 @@ function App() {
           )}
 
           {source && (
-            <div className="active-source">
+            <SourceViewer
+              key={
+                source.documentId + ':' +
+                source.versionId + ':' +
+                source.contentSha256
+              }
+              source={source}
+              disabled={busy}
+            >
               {source.url
                 ? <Globe size={20} />
                 : <FileText size={20} />}
@@ -1440,19 +1452,7 @@ function App() {
                     : 'Prepare calendar proposal'}
                 </button>
               )}
-            </div>
-          )}
-
-          {source && (
-            <SourceViewer
-              key={
-                source.documentId + ':' +
-                source.versionId + ':' +
-                source.contentSha256
-              }
-              source={source}
-              disabled={busy}
-            />
+            </SourceViewer>
           )}
 
           {inConversation && (
@@ -1562,8 +1562,7 @@ function App() {
                   </div>
 
                   <p className="execution-description">
-                    Uses the simulated calendar provider.
-                    No real external calendar is modified.
+                    Demo calendar — no real calendar is modified.
                   </p>
 
                   <div
@@ -1604,20 +1603,24 @@ function App() {
                         </div>
                       )}
 
-                      {execution.external_event_id && (
-                        <div>
-                          Calendar event ID:
-                          <code>
-                            {execution.external_event_id}
-                          </code>
-                        </div>
-                      )}
-
                       <details>
                         <summary>
-                          Execution reference
+                          Technical execution details
                         </summary>
-                        <code>{execution.id}</code>
+
+                        {execution.external_event_id && (
+                          <div>
+                            Calendar event ID:
+                            <code>
+                              {execution.external_event_id}
+                            </code>
+                          </div>
+                        )}
+
+                        <div>
+                          Execution reference:
+                          <code>{execution.id}</code>
+                        </div>
                       </details>
                     </div>
                   )}
@@ -1810,7 +1813,11 @@ function App() {
                     ? 'Review the revised event and record your decision.'
                     : proposal.status === 'pending_approval'
                     ? 'Adjust the duration, e.g. make it 90 minutes…'
-                    : 'Decision recorded. Start a new chat to continue.'
+                    : revisionNeedsCheck
+                      ? 'Check the latest source before continuing.'
+                      : revisionEligible
+                        ? 'Use the source controls to revise your event.'
+                        : 'Decision recorded. Start a new chat to continue.'
                   : source
                     ? 'Ask a follow-up question…'
                     : 'Attach a source or describe a calendar event…'

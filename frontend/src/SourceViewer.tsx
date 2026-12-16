@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import type { ReactNode } from 'react'
 import { FileText, ShieldCheck } from 'lucide-react'
 
 import { getDocumentVersion } from './api'
@@ -14,6 +15,7 @@ interface SourceViewerProps {
   }
 
   disabled?: boolean
+  children?: ReactNode
 }
 
 type ViewerState =
@@ -31,6 +33,7 @@ type ViewerState =
 export default function SourceViewer({
   source,
   disabled = false,
+  children,
 }: SourceViewerProps) {
   const [state, setState] =
     useState<ViewerState>({
@@ -68,7 +71,10 @@ export default function SourceViewer({
 
   return (
     <section className="source-viewer">
-      <button
+      <div className="active-source">
+        {children}
+
+        <button
         type="button"
         className="source-action-button"
         aria-expanded={expanded}
@@ -89,7 +95,8 @@ export default function SourceViewer({
         {expanded
           ? 'Close source'
           : 'View source'}
-      </button>
+        </button>
+      </div>
 
       {state.status === 'loading' && (
         <p role="status">
