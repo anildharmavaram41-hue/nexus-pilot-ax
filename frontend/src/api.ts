@@ -328,6 +328,36 @@ export async function getLatestDocumentVersion(
   return result
 }
 
+export async function getDocumentVersion(
+  source: SourceVersionBinding,
+): Promise<DocumentVersionDetail> {
+  const documentId =
+    encodeURIComponent(source.documentId)
+
+  const versionId =
+    encodeURIComponent(source.versionId)
+
+  const result = await request<DocumentVersionDetail>(
+    `/documents/${documentId}/versions/${versionId}`,
+    { cache: 'no-store' },
+  )
+
+  if (
+    !result ||
+    result.document_id !== source.documentId ||
+    result.id !== source.versionId ||
+    result.version_number !== source.versionNumber ||
+    result.content_sha256 !== source.contentSha256 ||
+    typeof result.content !== 'string'
+  ) {
+    throw new Error(
+      'Retrieved content does not match the selected source version.',
+    )
+  }
+
+  return result
+}
+
 export function submitURL(
   input: string,
 ): Promise<IngestionResponse> {

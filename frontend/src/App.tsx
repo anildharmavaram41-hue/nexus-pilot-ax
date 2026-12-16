@@ -55,6 +55,8 @@ import type {
 
 import { isDirectScheduleRequest } from './intent'
 
+import SourceViewer from './SourceViewer'
+
 import './App.css'
 import './Conversation.css'
 
@@ -1439,6 +1441,18 @@ function App() {
                 </button>
               )}
             </div>
+          )}
+
+          {source && (
+            <SourceViewer
+              key={
+                source.documentId + ':' +
+                source.versionId + ':' +
+                source.contentSha256
+              }
+              source={source}
+              disabled={busy}
+            />
           )}
 
           {inConversation && (

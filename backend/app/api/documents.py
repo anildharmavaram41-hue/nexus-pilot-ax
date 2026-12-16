@@ -25,6 +25,7 @@ from backend.app.services.document_service import (
     DocumentNotFoundError,
     InvalidDocumentError,
     add_document_version,
+    calculate_content_hash,
     create_document,
 )
 
@@ -193,6 +194,41 @@ def retrieve_latest_document_version(
         raise HTTPException(
             status_code=404,
             detail="Document version not found",
+        )
+
+    return version
+
+
+@router.get(
+    "/{document_id}/versions/{version_id}",
+    response_model=DocumentVersionDetail,
+)
+def retrieve_document_version(
+    document_id: UUID,
+    version_id: UUID,
+    session: DatabaseSession,
+):
+    version = session.get(
+        DocumentVersion,
+        version_id,
+    )
+
+    if (
+        version is None
+        or version.document_id != document_id
+    ):
+        raise HTTPException(
+            status_code=404,
+            detail="Document version not found",
+        )
+
+    if (
+        calculate_content_hash(version.content)
+        != version.content_sha256
+    ):
+        raise HTTPException(
+            status_code=409,
+            detail="Stored source integrity check failed",
         )
 
     return version
