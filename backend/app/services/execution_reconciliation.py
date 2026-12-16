@@ -1,8 +1,7 @@
-from dataclasses import asdict, dataclass
+from dataclasses import dataclass
 from datetime import datetime, timedelta
 from uuid import UUID, uuid4
 
-from pydantic import ValidationError
 from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
 
@@ -15,27 +14,25 @@ from backend.app.models import (
     EventExtraction,
 )
 from backend.app.providers.calendar_provider import (
+    CalendarEvent,
     CalendarEventDetails,
     CalendarProvider,
     CalendarTimeoutError,
 )
-from backend.app.schemas.extraction import ExtractionResult
+from backend.app.services.action_authorization import (
+    reconstruct_proposal_payload,
+)
 from backend.app.services.action_persistence import (
     ActionIntegrityError,
     calculate_proposal_hash,
 )
-from backend.app.services.action_planning import (
-    ActionPlanningError,
-    plan_calendar_action,
-)
-from backend.app.services.document_service import (
-    calculate_content_hash,
-)
-from backend.app.services.extraction_service import (
-    ExtractionError,
-    verify_candidate,
+from backend.app.services.action_update import (
+    details_from_payload,
+    verify_source_extraction,
 )
 from backend.app.services.execution_worker import (
+    CREATE_ACTION,
+    UPDATE_ACTION,
     LEASE_SECONDS,
     Clock,
     DispatchClaim,
@@ -47,25 +44,58 @@ from backend.app.services.execution_worker import (
 
 
 @dataclass(frozen=True)
+class RecoveryClaim(DispatchClaim):
+
+    previous_event: CalendarEvent | None = None
+
+
+@dataclass(frozen=True)
 class ReconciliationResult:
+
     execution_id: UUID
     status: str
     lookup_attempted: bool
     outcome_recorded: bool
 
 
+def previous_event_from_payload(
+    payload: dict,
+) -> CalendarEvent | None:
+
+    if payload["action_type"] == CREATE_ACTION:
+        return None
+
+    target = payload["update_target"]
+
+    return CalendarEvent(
+        external_event_id=target[
+            "external_event_id"
+        ],
+        event_key=UUID(
+            target["calendar_event_key"]
+        ),
+        operation_id=UUID(
+            target["previous_execution_id"]
+        ),
+        details=CalendarEventDetails(
+            **target["previous_details"]
+        ),
+        revision=target["expected_revision"],
+    )
+
+
 def validate_historical_execution(
+    session: Session,
     record: ActionExecution,
     document_id: UUID,
     version: DocumentVersion,
     extraction: EventExtraction,
     proposal: ActionProposal,
     authorization: ActionAuthorization,
-) -> CalendarEventDetails:
+) -> dict:
 
-    # Historical reconciliation must not require
-    # the original document version to remain current.
-    # It must still verify the original authorization.
+    # Historical recovery does not require
+    # the original source to remain current.
 
     if (
         record.proposal_id != proposal.id
@@ -89,50 +119,27 @@ def validate_historical_execution(
             "Historical execution binding is inconsistent"
         )
 
-    actual_hash = calculate_content_hash(
-        version.content
-    )
-
-    if (
-        actual_hash != version.content_sha256
-        or actual_hash != extraction.source_sha256
-    ):
-
-        raise ActionIntegrityError(
-            "Historical source hash mismatch"
-        )
-
     try:
 
-        stored_result = ExtractionResult.model_validate(
-            extraction.result
+        verified = verify_source_extraction(
+            version,
+            extraction,
         )
 
-        verified_result = verify_candidate(
-            version.content,
-            stored_result.candidate,
-        )
-
-        if (
-            verified_result.model_dump(mode="json")
-            != extraction.result
-        ):
-
-            raise ActionIntegrityError(
-                "Historical extraction metadata mismatch"
-            )
+        payload = proposal.payload
 
         fingerprint = calculate_proposal_hash(
             extraction_id=extraction.id,
             document_version_id=version.id,
-            source_sha256=actual_hash,
+            source_sha256=version.content_sha256,
             extraction_result=extraction.result,
-            payload=proposal.payload,
+            payload=payload,
         )
 
         if (
             fingerprint != proposal.proposal_sha256
-            or fingerprint != authorization.proposal_sha256
+            or fingerprint
+            != authorization.proposal_sha256
             or fingerprint != record.proposal_sha256
         ):
 
@@ -140,91 +147,48 @@ def validate_historical_execution(
                 "Historical fingerprint mismatch"
             )
 
-        payload = proposal.payload
-
-        if (
-            payload.get("action_type")
-            != "create_calendar_event"
-        ):
-
-            raise ActionIntegrityError(
-                "Unsupported historical action"
-            )
-
-        duration_source = payload.get(
-            "duration_source"
-        )
-
-        if duration_source == "policy_default":
-
-            duration = None
-
-        elif duration_source == "explicit_request":
-
-            duration = payload["duration_minutes"]
-
-            if type(duration) is not int:
-
-                raise ActionIntegrityError(
-                    "Historical duration is invalid"
-                )
-
-        else:
-
-            raise ActionIntegrityError(
-                "Historical duration source is invalid"
-            )
-
-        # Reconstruct the historical action without
-        # imposing today's future-event requirement.
-        # This reference time is only for reconstruction,
-        # never for authorization of a new dispatch.
-
         event_start = datetime.fromisoformat(
             payload["utc_start"]
         )
 
-        rebuilt = plan_calendar_action(
-            verified_result,
+        # Historical reconstruction only.
+        # This reference time cannot authorize
+        # another external write.
+
+        rebuilt = reconstruct_proposal_payload(
+            session,
+            proposal=proposal,
+            document_id=document_id,
+            version=version,
+            verified_result=verified,
             now=event_start - timedelta(
                 microseconds=1
             ),
-            duration_minutes=duration,
         )
 
-        rebuilt_payload = asdict(rebuilt)
+        rebuilt_fingerprint = calculate_proposal_hash(
+            extraction_id=extraction.id,
+            document_version_id=version.id,
+            source_sha256=version.content_sha256,
+            extraction_result=extraction.result,
+            payload=rebuilt,
+        )
 
-        for field in (
-            "local_start",
-            "local_end",
-            "utc_start",
-            "utc_end",
+        if (
+            rebuilt != payload
+            or rebuilt_fingerprint != fingerprint
         ):
-
-            rebuilt_payload[field] = (
-                rebuilt_payload[field].isoformat()
-            )
-
-        if rebuilt_payload != payload:
 
             raise ActionIntegrityError(
                 "Historical payload reconstruction failed"
             )
 
-        return CalendarEventDetails(
-            title=payload["title"],
-            utc_start=payload["utc_start"],
-            utc_end=payload["utc_end"],
-            timezone_name=payload["timezone_name"],
-        )
+        return rebuilt
 
     except ActionIntegrityError:
         raise
 
     except (
-        ValidationError,
-        ExtractionError,
-        ActionPlanningError,
         KeyError,
         TypeError,
         ValueError,
@@ -272,7 +236,17 @@ def claim_reconciliation(
     execution_id: UUID,
     *,
     clock: Clock = utc_now,
-) -> tuple[str, DispatchClaim | None]:
+    action_type: str = CREATE_ACTION,
+) -> tuple[str, RecoveryClaim | None]:
+
+    if action_type not in (
+        CREATE_ACTION,
+        UPDATE_ACTION,
+    ):
+
+        raise ValueError(
+            "Unsupported recovery action type"
+        )
 
     with factory.begin() as session:
 
@@ -317,8 +291,7 @@ def claim_reconciliation(
             document_id,
         ) = binding
 
-        # Preserve the application's existing
-        # document-first database lock order.
+        # Preserve document-first locking.
 
         document = session.scalar(
             select(Document)
@@ -360,20 +333,9 @@ def claim_reconciliation(
             execution_id,
         )
 
-        # Creation recovery must not consume
-        # an update execution's recovery state.
-        if (
-            proposal is not None
-            and proposal.payload.get("action_type")
-            == "update_calendar_event"
-        ):
-            return record.status, None
-
-        now = clock()
-
         if not reconciliation_eligible(
             record,
-            now,
+            clock(),
         ):
 
             return record.status, None
@@ -393,9 +355,30 @@ def claim_reconciliation(
 
             return record.status, None
 
+        actual_action = proposal.payload.get(
+            "action_type"
+        )
+
+        if actual_action not in (
+            CREATE_ACTION,
+            UPDATE_ACTION,
+        ):
+
+            mark_integrity_problem(record)
+
+            return record.status, None
+
+        # The wrong recovery pathway must
+        # leave the execution untouched.
+
+        if actual_action != action_type:
+
+            return record.status, None
+
         try:
 
-            details = validate_historical_execution(
+            payload = validate_historical_execution(
+                session=session,
                 record=record,
                 document_id=document_id,
                 version=version,
@@ -404,35 +387,148 @@ def claim_reconciliation(
                 authorization=authorization,
             )
 
-        except ActionIntegrityError:
+            details = details_from_payload(
+                payload
+            )
+
+            previous_event = (
+                previous_event_from_payload(
+                    payload
+                )
+            )
+
+        except (
+            ActionIntegrityError,
+            KeyError,
+            TypeError,
+            ValueError,
+        ):
 
             mark_integrity_problem(record)
 
             return record.status, None
 
-        claim_token = uuid4()
+        token = uuid4()
 
-        lease_expires_at = clock() + timedelta(
+        expires_at = clock() + timedelta(
             seconds=LEASE_SECONDS
         )
 
         record.status = "reconciling"
-        record.claim_token = claim_token
-        record.lease_expires_at = lease_expires_at
+        record.claim_token = token
+        record.lease_expires_at = expires_at
 
         session.flush()
 
         return (
             "reconciling",
-            DispatchClaim(
+            RecoveryClaim(
                 execution_id=record.id,
-                claim_token=claim_token,
+                claim_token=token,
                 calendar_event_key=(
                     record.calendar_event_key
                 ),
                 details=details,
-                lease_expires_at=lease_expires_at,
+                lease_expires_at=expires_at,
+                action_type=action_type,
+                external_event_id=(
+                    previous_event.external_event_id
+                    if previous_event is not None
+                    else None
+                ),
+                expected_revision=(
+                    previous_event.revision
+                    if previous_event is not None
+                    else 0
+                ),
+                previous_event=previous_event,
             ),
+        )
+
+
+def observe_calendar(
+    provider: CalendarProvider,
+    claim: RecoveryClaim,
+) -> tuple[str, str | None, str | None]:
+
+    # Return:
+    # status, confirmed external ID, error code.
+    #
+    # This function performs no external writes.
+
+    try:
+
+        event = provider.get_event(
+            claim.calendar_event_key
+        )
+
+        if (
+            event is not None
+            and event_matches_claim(event, claim)
+        ):
+
+            return (
+                "succeeded",
+                event.external_event_id,
+                None,
+            )
+
+        if claim.action_type == CREATE_ACTION:
+
+            if event is None:
+
+                return (
+                    "retry_candidate",
+                    None,
+                    "external_event_not_found",
+                )
+
+        elif claim.action_type == UPDATE_ACTION:
+
+            if event is None:
+
+                return (
+                    "needs_review",
+                    None,
+                    "external_event_missing",
+                )
+
+            # An update can be retried only
+            # when the original event still
+            # matches every approved target field.
+
+            if (
+                isinstance(event, CalendarEvent)
+                and type(event.revision) is int
+                and event == claim.previous_event
+            ):
+
+                return (
+                    "retry_candidate",
+                    None,
+                    "update_not_confirmed",
+                )
+
+        return (
+            "needs_review",
+            None,
+            "external_event_conflict",
+        )
+
+    except CalendarTimeoutError:
+
+        return (
+            "uncertain",
+            None,
+            "reconciliation_lookup_timeout",
+        )
+
+    except Exception:
+
+        return (
+            "uncertain",
+            None,
+            "unexpected_lookup_error",
         )
 
 
@@ -466,6 +562,17 @@ def finalize_reconciliation(
 
             raise ValueError(
                 "Verified success requires an event ID"
+            )
+
+        if (
+            claim.action_type == UPDATE_ACTION
+            and external_event_id
+            != claim.external_event_id
+        ):
+
+            raise ValueError(
+                "Recovered update must preserve "
+                "the approved external event ID"
             )
 
     elif external_event_id is not None:
@@ -518,12 +625,14 @@ def reconcile_execution(
     provider: CalendarProvider,
     *,
     clock: Clock = utc_now,
+    action_type: str = CREATE_ACTION,
 ) -> ReconciliationResult:
 
     status, claim = claim_reconciliation(
         factory,
         execution_id,
         clock=clock,
+        action_type=action_type,
     )
 
     if claim is None:
@@ -544,64 +653,44 @@ def reconcile_execution(
             outcome_recorded=False,
         )
 
-    external_event_id = None
+    # PostgreSQL transactions are closed
+    # before inspecting external state.
 
-    # External lookup occurs outside PostgreSQL
-    # transactions. This service performs no writes
-    # to the external calendar.
-
-    try:
-
-        event = provider.get_event(
-            claim.calendar_event_key
+    status, external_id, error_code = (
+        observe_calendar(
+            provider,
+            claim,
         )
+    )
 
-        if event is None:
+    # Read-only reconciliation cannot authorize
+    # or perform a subsequent dispatch.
 
-            status = "uncertain"
-
-            error_code = (
-                "external_event_not_found"
-            )
-
-        elif event_matches_claim(event, claim):
-
-            status = "succeeded"
-            external_event_id = (
-                event.external_event_id
-            )
-
-            error_code = None
-
-        else:
-
-            status = "needs_review"
-
-            error_code = (
-                "external_event_conflict"
-            )
-
-    except CalendarTimeoutError:
-
+    if status == "retry_candidate":
         status = "uncertain"
-
-        error_code = (
-            "reconciliation_lookup_timeout"
-        )
-
-    except Exception:
-
-        status = "uncertain"
-
-        error_code = (
-            "unexpected_lookup_error"
-        )
 
     return finalize_reconciliation(
         factory,
         claim,
         status=status,
-        external_event_id=external_event_id,
+        external_event_id=external_id,
         error_code=error_code,
         clock=clock,
+    )
+
+
+def reconcile_update_execution(
+    factory: sessionmaker[Session],
+    execution_id: UUID,
+    provider: CalendarProvider,
+    *,
+    clock: Clock = utc_now,
+) -> ReconciliationResult:
+
+    return reconcile_execution(
+        factory,
+        execution_id,
+        provider,
+        clock=clock,
+        action_type=UPDATE_ACTION,
     )

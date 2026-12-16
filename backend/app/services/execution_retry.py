@@ -1,12 +1,13 @@
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from uuid import UUID, uuid4
 
+from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
 
+from backend.app.models import ActionExecution
 from backend.app.providers.calendar_provider import (
     CalendarConflictError,
-    CalendarEventDetails,
     CalendarRejectedError,
     CalendarTimeoutError,
     SimulatedCalendarProvider,
@@ -27,21 +28,27 @@ from backend.app.services.action_persistence import (
 from backend.app.services.action_planning import (
     ActionPlanningError,
 )
+from backend.app.services.action_update import (
+    details_from_payload,
+)
 from backend.app.services.execution_reconciliation import (
+    RecoveryClaim,
     claim_reconciliation,
     finalize_reconciliation,
+    observe_calendar,
+    previous_event_from_payload,
 )
 from backend.app.services.execution_worker import (
+    CREATE_ACTION,
+    UPDATE_ACTION,
     LEASE_SECONDS,
     Clock,
-    DispatchClaim,
+    ExecutionNotFoundError,
     event_matches_claim,
     finalize_dispatch,
     lock_execution,
     utc_now,
 )
-from backend.app.models import ActionExecution
-from sqlalchemy import select
 
 
 MAX_DISPATCH_ATTEMPTS = 3
@@ -49,6 +56,7 @@ MAX_DISPATCH_ATTEMPTS = 3
 
 @dataclass(frozen=True)
 class RetryResult:
+
     execution_id: UUID
     status: str
     lookup_attempted: bool
@@ -58,10 +66,10 @@ class RetryResult:
 
 def claim_retry_dispatch(
     factory: sessionmaker[Session],
-    recovery_claim: DispatchClaim,
+    recovery_claim: RecoveryClaim,
     *,
     clock: Clock = utc_now,
-) -> tuple[str, DispatchClaim | None, bool]:
+) -> tuple[str, RecoveryClaim | None, bool]:
 
     with factory.begin() as session:
 
@@ -74,9 +82,6 @@ def claim_retry_dispatch(
         )
 
         if proposal_id is None:
-            from backend.app.services.execution_worker import (
-                ExecutionNotFoundError,
-            )
 
             raise ExecutionNotFoundError(
                 "Execution not found"
@@ -86,8 +91,8 @@ def claim_retry_dispatch(
         authorization = None
         validation_error = None
 
-        # A retry is a new external write.
-        # Historical approval alone is insufficient.
+        # Historical authorization cannot permit
+        # a new write. Validate current approval.
 
         try:
 
@@ -130,8 +135,6 @@ def claim_retry_dispatch(
                 "retry_integrity_error"
             )
 
-        # Maintain document-first lock ordering.
-
         record = lock_execution(
             session,
             recovery_claim.execution_id,
@@ -156,11 +159,26 @@ def claim_retry_dispatch(
 
             payload = validated.proposal.payload
 
-            details = CalendarEventDetails(
-                title=payload["title"],
-                utc_start=payload["utc_start"],
-                utc_end=payload["utc_end"],
-                timezone_name=payload["timezone_name"],
+            details = details_from_payload(
+                payload
+            )
+
+            previous_event = (
+                previous_event_from_payload(
+                    payload
+                )
+            )
+
+            expected_external_id = (
+                previous_event.external_event_id
+                if previous_event is not None
+                else None
+            )
+
+            expected_revision = (
+                previous_event.revision
+                if previous_event is not None
+                else 0
             )
 
             if (
@@ -176,9 +194,15 @@ def claim_retry_dispatch(
                 != validated.document_id
                 or record.calendar_event_key
                 != recovery_claim.calendar_event_key
-                or payload.get("action_type")
-                != "create_calendar_event"
+                or payload["action_type"]
+                != recovery_claim.action_type
                 or details != recovery_claim.details
+                or previous_event
+                != recovery_claim.previous_event
+                or expected_external_id
+                != recovery_claim.external_event_id
+                or expected_revision
+                != recovery_claim.expected_revision
                 or record.attempt_count < 1
                 or record.external_event_id is not None
             ):
@@ -209,8 +233,8 @@ def claim_retry_dispatch(
 
         if validation_error is not None:
 
-            # Blocking a new dispatch does not establish
-            # that an earlier external request failed.
+            # Blocking a retry does not prove
+            # that an earlier attempt failed.
 
             record.status = "uncertain"
 
@@ -226,37 +250,33 @@ def claim_retry_dispatch(
 
             return record.status, None, True
 
-        # Convert the recovery claim directly into a
-        # new dispatch claim in the same transaction.
-        # No intermediate queued state is exposed.
+        # Convert the reconciliation lease
+        # directly into a dispatch lease.
 
-        claim_token = uuid4()
+        token = uuid4()
 
-        lease_expires_at = now + timedelta(
+        expires_at = now + timedelta(
             seconds=LEASE_SECONDS
         )
 
         record.status = "dispatching"
-        record.claim_token = claim_token
-        record.lease_expires_at = lease_expires_at
+        record.claim_token = token
+        record.lease_expires_at = expires_at
         record.attempt_count += 1
         record.last_error_code = None
 
         session.flush()
 
-        return (
-            record.status,
-            DispatchClaim(
-                execution_id=record.id,
-                claim_token=claim_token,
-                calendar_event_key=(
-                    record.calendar_event_key
-                ),
-                details=recovery_claim.details,
-                lease_expires_at=lease_expires_at,
-            ),
-            True,
+        # Preserve all original operation bindings.
+        # Only the worker claim and lease change.
+
+        claim = replace(
+            recovery_claim,
+            claim_token=token,
+            lease_expires_at=expires_at,
         )
+
+        return record.status, claim, True
 
 
 def retry_execution(
@@ -265,10 +285,12 @@ def retry_execution(
     provider: SimulatedCalendarProvider,
     *,
     clock: Clock = utc_now,
+    action_type: str = CREATE_ACTION,
 ) -> RetryResult:
 
-    # This retry policy depends on the simulator's
-    # stable operation IDs and uniqueness guarantees.
+    # Retries remain restricted to our simulator,
+    # whose operation identity and revision
+    # guarantees are known.
 
     if not isinstance(
         provider,
@@ -283,6 +305,7 @@ def retry_execution(
         factory,
         execution_id,
         clock=clock,
+        action_type=action_type,
     )
 
     if recovery_claim is None:
@@ -305,66 +328,22 @@ def retry_execution(
             outcome_recorded=False,
         )
 
-    external_event_id = None
-    error_code = None
+    # Inspect external state before every retry.
 
-    # Step 1: Inspect the external state.
-
-    try:
-
-        event = provider.get_event(
-            recovery_claim.calendar_event_key
-        )
-
-        if event is None:
-
-            status = "absent"
-
-        elif event_matches_claim(
-            event,
+    status, external_id, error_code = (
+        observe_calendar(
+            provider,
             recovery_claim,
-        ):
-
-            status = "succeeded"
-
-            external_event_id = (
-                event.external_event_id
-            )
-
-        else:
-
-            status = "needs_review"
-
-            error_code = (
-                "external_event_conflict"
-            )
-
-    except CalendarTimeoutError:
-
-        status = "uncertain"
-
-        error_code = (
-            "reconciliation_lookup_timeout"
         )
+    )
 
-    except Exception:
-
-        status = "uncertain"
-
-        error_code = (
-            "unexpected_lookup_error"
-        )
-
-    # An existing event, conflict or lookup error
-    # must not lead to another dispatch.
-
-    if status != "absent":
+    if status != "retry_candidate":
 
         result = finalize_reconciliation(
             factory,
             recovery_claim,
             status=status,
-            external_event_id=external_event_id,
+            external_event_id=external_id,
             error_code=error_code,
             clock=clock,
         )
@@ -376,9 +355,6 @@ def retry_execution(
             dispatch_attempted=False,
             outcome_recorded=result.outcome_recorded,
         )
-
-    # Step 2: A missing event permits evaluation of
-    # retry eligibility, but does not prove failure.
 
     status, dispatch_claim, recorded = (
         claim_retry_dispatch(
@@ -408,23 +384,43 @@ def retry_execution(
             outcome_recorded=False,
         )
 
-    # Step 3: Retry the exact same logical operation.
-    # PostgreSQL transactions are closed at this point.
-
-    external_event_id = None
+    external_id = None
     error_code = None
+
+    # The dispatch claim has committed.
+    # Retry the exact authorized operation.
 
     try:
 
-        event = provider.create_event(
-            event_key=(
-                dispatch_claim.calendar_event_key
-            ),
-            operation_id=(
-                dispatch_claim.execution_id
-            ),
-            details=dispatch_claim.details,
-        )
+        if dispatch_claim.action_type == CREATE_ACTION:
+
+            event = provider.create_event(
+                event_key=(
+                    dispatch_claim.calendar_event_key
+                ),
+                operation_id=(
+                    dispatch_claim.execution_id
+                ),
+                details=dispatch_claim.details,
+            )
+
+        else:
+
+            event = provider.update_event(
+                event_key=(
+                    dispatch_claim.calendar_event_key
+                ),
+                operation_id=(
+                    dispatch_claim.execution_id
+                ),
+                external_event_id=(
+                    dispatch_claim.external_event_id
+                ),
+                expected_revision=(
+                    dispatch_claim.expected_revision
+                ),
+                details=dispatch_claim.details,
+            )
 
         if event_matches_claim(
             event,
@@ -433,7 +429,7 @@ def retry_execution(
 
             status = "succeeded"
 
-            external_event_id = (
+            external_id = (
                 event.external_event_id
             )
 
@@ -447,8 +443,8 @@ def retry_execution(
 
     except CalendarRejectedError:
 
-        # An earlier uncertain attempt could still
-        # complete, even if this retry was rejected.
+        # Earlier uncertain attempts may
+        # still complete.
 
         status = "uncertain"
         error_code = "retry_provider_rejected"
@@ -471,14 +467,11 @@ def retry_execution(
             "unexpected_provider_error"
         )
 
-    # Step 4: Finalize only if the new dispatch
-    # claim still belongs to this worker.
-
     result = finalize_dispatch(
         factory,
         dispatch_claim,
         status=status,
-        external_event_id=external_event_id,
+        external_event_id=external_id,
         error_code=error_code,
         clock=clock,
     )
@@ -489,4 +482,21 @@ def retry_execution(
         lookup_attempted=True,
         dispatch_attempted=True,
         outcome_recorded=result.outcome_recorded,
+    )
+
+
+def retry_update_execution(
+    factory: sessionmaker[Session],
+    execution_id: UUID,
+    provider: SimulatedCalendarProvider,
+    *,
+    clock: Clock = utc_now,
+) -> RetryResult:
+
+    return retry_execution(
+        factory,
+        execution_id,
+        provider,
+        clock=clock,
+        action_type=UPDATE_ACTION,
     )
