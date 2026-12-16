@@ -318,3 +318,120 @@ export function listProposals(
     `/extractions/${encodeURIComponent(extractionId)}/proposals`,
   )
 }
+
+
+export type ExecutionStatus =
+  | 'queued'
+  | 'dispatching'
+  | 'uncertain'
+  | 'reconciling'
+  | 'succeeded'
+  | 'failed'
+  | 'canceled'
+  | 'needs_review'
+
+export interface ExecutionRecord {
+  id: string
+  proposal_id: string
+  authorization_id: string
+  document_version_id: string
+  proposal_sha256: string
+  calendar_event_key: string
+  action_type:
+    | 'create_calendar_event'
+    | 'update_calendar_event'
+  status: ExecutionStatus
+  attempt_count: number
+  external_event_id: string | null
+  last_error_code: string | null
+  lease_expires_at: string | null
+  created_at: string
+  updated_at: string
+}
+
+export interface ExecutionOperation {
+  execution_id: string
+  status: ExecutionStatus
+  lookup_attempted: boolean
+  dispatch_attempted: boolean
+  outcome_recorded: boolean
+}
+
+export function listExecutions(
+  proposalId: string,
+): Promise<ExecutionRecord[]> {
+  return request<ExecutionRecord[]>(
+    `/proposals/${encodeURIComponent(proposalId)}/executions`,
+    { cache: 'no-store' },
+  )
+}
+
+export function createExecution(
+  proposalId: string,
+): Promise<ExecutionRecord> {
+  return request<ExecutionRecord>(
+    `/proposals/${encodeURIComponent(proposalId)}/executions`,
+    { method: 'POST' },
+  )
+}
+
+export function getExecution(
+  executionId: string,
+): Promise<ExecutionRecord> {
+  return request<ExecutionRecord>(
+    `/executions/${encodeURIComponent(executionId)}`,
+    { cache: 'no-store' },
+  )
+}
+
+export function performExecutionOperation(
+  executionId: string,
+  operation: 'dispatch' | 'reconcile' | 'retry',
+): Promise<ExecutionOperation> {
+  return request<ExecutionOperation>(
+    `/executions/${encodeURIComponent(executionId)}/${operation}`,
+    { method: 'POST' },
+  )
+}
+
+export function verifyExecutionBinding(
+  record: ExecutionRecord,
+  proposal: CalendarProposal,
+  expectedId?: string,
+): ExecutionRecord {
+  const statuses: ExecutionStatus[] = [
+    'queued',
+    'dispatching',
+    'uncertain',
+    'reconciling',
+    'succeeded',
+    'failed',
+    'canceled',
+    'needs_review',
+  ]
+
+  if (
+    !record ||
+    !record.id ||
+    record.proposal_id !== proposal.id ||
+    record.proposal_sha256 !== proposal.proposal_sha256 ||
+    record.action_type !== proposal.payload.action_type ||
+    !statuses.includes(record.status) ||
+    !Number.isInteger(record.attempt_count) ||
+    record.attempt_count < 0 ||
+    (expectedId && record.id !== expectedId)
+  ) {
+    throw new Error('Unexpected execution record.')
+  }
+
+  if (
+    record.status === 'succeeded' &&
+    !record.external_event_id
+  ) {
+    throw new Error(
+      'Successful execution has no calendar event identifier.',
+    )
+  }
+
+  return record
+}

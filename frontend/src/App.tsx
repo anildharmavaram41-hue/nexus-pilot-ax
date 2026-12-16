@@ -28,6 +28,11 @@ import {
   authorizeProposal,
   getProposal,
   listProposals,
+  listExecutions,
+  createExecution,
+  getExecution,
+  performExecutionOperation,
+  verifyExecutionBinding,
   submitURL,
   uploadDocument,
 } from './api'
@@ -37,6 +42,7 @@ import type {
   ChatEvidence,
   ChatMessage,
   ChatResponse,
+  ExecutionRecord,
 } from './api'
 
 import './App.css'
@@ -215,7 +221,7 @@ function ProposalPreview({
             pending_approval:
               'Pending approval — not executed',
             approved:
-              'Approved — execution not started',
+              'Approved — authorization recorded',
             rejected:
               'Rejected',
             superseded:
@@ -278,6 +284,12 @@ function App() {
     useState<CalendarProposal | null>(null)
 
   const [proposalUncertain, setProposalUncertain] =
+    useState(false)
+
+  const [execution, setExecution] =
+    useState<ExecutionRecord | null>(null)
+
+  const [executionNeedsCheck, setExecutionNeedsCheck] =
     useState(false)
 
   const [busy, setBusy] = useState(false)
@@ -404,6 +416,8 @@ function App() {
     setActivity('')
     setInstructionUncertain(false)
     setProposalUncertain(false)
+    setExecution(null)
+    setExecutionNeedsCheck(false)
   }
 
   function updateProposal(updated: CalendarProposal) {
@@ -550,6 +564,157 @@ function App() {
       setProposalUncertain(false)
     } catch (failure) {
       handleProposalFailure(failure)
+    } finally {
+      sending.current = false
+      setBusy(false)
+      setActivity('')
+    }
+  }
+
+  async function runExecution(
+    operation: 'execute' | 'check' | 'reconcile' | 'retry',
+  ) {
+    if (
+      !proposal ||
+      proposal.status !== 'approved' ||
+      proposalUncertain ||
+      sending.current
+    ) return
+
+    if (executionNeedsCheck && operation !== 'check') {
+      return
+    }
+
+    const currentProposal = proposal
+
+    sending.current = true
+    setBusy(true)
+    setError('')
+    setActivity('Checking stored execution…')
+
+    try {
+      const records = await listExecutions(
+        currentProposal.id,
+      )
+
+      if (!Array.isArray(records) || records.length > 1) {
+        throw new Error(
+          'Unexpected execution history. Manual review required.',
+        )
+      }
+
+      let currentExecution: ExecutionRecord | null =
+        records.length === 1
+          ? verifyExecutionBinding(
+              records[0],
+              currentProposal,
+              execution?.id,
+            )
+          : null
+
+      if (execution && !currentExecution) {
+        throw new Error(
+          'Previously recorded execution could not be located.',
+        )
+      }
+
+      setExecution(currentExecution)
+
+      if (operation === 'check') {
+        setExecutionNeedsCheck(false)
+        return
+      }
+
+      if (operation === 'execute') {
+        if (!currentExecution) {
+          setActivity('Creating durable execution record…')
+
+          currentExecution = verifyExecutionBinding(
+            await createExecution(currentProposal.id),
+            currentProposal,
+          )
+
+          setExecution(currentExecution)
+        }
+
+        if (currentExecution.status !== 'queued') {
+          setExecutionNeedsCheck(false)
+          return
+        }
+      }
+
+      if (!currentExecution) {
+        throw new Error('No execution record exists.')
+      }
+
+      if (
+        operation === 'retry' &&
+        currentExecution.status !== 'uncertain'
+      ) {
+        setExecutionNeedsCheck(false)
+        return
+      }
+
+      if (
+        operation === 'reconcile' &&
+        ![
+          'uncertain',
+          'dispatching',
+          'reconciling',
+        ].includes(currentExecution.status)
+      ) {
+        setExecutionNeedsCheck(false)
+        return
+      }
+
+      const action =
+        operation === 'execute'
+          ? 'dispatch'
+          : operation
+
+      setActivity(
+        action === 'dispatch'
+          ? 'Executing calendar action…'
+          : action === 'reconcile'
+            ? 'Reconciling calendar outcome…'
+            : 'Checking outcome before retry…',
+      )
+
+      const result = await performExecutionOperation(
+        currentExecution.id,
+        action,
+      )
+
+      if (
+        result.execution_id !== currentExecution.id
+      ) {
+        throw new Error(
+          'Unexpected execution operation response.',
+        )
+      }
+
+      setActivity('Verifying recorded outcome…')
+
+      const verified = verifyExecutionBinding(
+        await getExecution(currentExecution.id),
+        currentProposal,
+        currentExecution.id,
+      )
+
+      setExecution(verified)
+      setExecutionNeedsCheck(false)
+    } catch (failure) {
+      setExecutionNeedsCheck(true)
+
+      setError(
+        'Execution status could not be confirmed. ' +
+        'Check the stored status before continuing. ' +
+        (
+          failure instanceof Error
+            ? failure.message
+            : ''
+        ),
+      )
     } finally {
       sending.current = false
       setBusy(false)
@@ -946,6 +1111,147 @@ function App() {
                   )}
                 </article>
               ))}
+
+              {proposal?.status === 'approved' && (
+                <section
+                  className="execution-panel"
+                  aria-label="Calendar execution"
+                >
+                  <div className="execution-heading">
+                    <CalendarDays size={22} />
+                    <div>
+                      <span className="eyebrow">
+                        Authorized action
+                      </span>
+                      <strong>Calendar execution</strong>
+                    </div>
+                  </div>
+
+                  <p className="execution-description">
+                    Uses the simulated calendar provider.
+                    No real external calendar is modified.
+                  </p>
+
+                  <div
+                    className="execution-state"
+                    role="status"
+                  >
+                    <ShieldCheck size={18} />
+                    <span>
+                      {executionNeedsCheck
+                        ? 'Last confirmed status: '
+                        : ''}
+                      {execution
+                        ? {
+                            queued: 'Queued — awaiting dispatch',
+                            dispatching: 'Dispatch in progress',
+                            uncertain: 'Outcome uncertain — verification required',
+                            reconciling: 'Reconciling outcome',
+                            succeeded: 'Execution succeeded — recorded outcome verified',
+                            failed: 'Execution failed',
+                            canceled: 'Execution canceled',
+                            needs_review: 'Manual review required',
+                          }[execution.status]
+                        : executionNeedsCheck
+                          ? 'No confirmed execution record'
+                          : 'Ready for execution'}
+                    </span>
+                  </div>
+
+                  {execution && (
+                    <div className="execution-record">
+                      <div>
+                        Attempts: {execution.attempt_count}
+                      </div>
+
+                      {execution.last_error_code && (
+                        <div>
+                          Error: {execution.last_error_code}
+                        </div>
+                      )}
+
+                      {execution.external_event_id && (
+                        <div>
+                          Calendar event ID:
+                          <code>
+                            {execution.external_event_id}
+                          </code>
+                        </div>
+                      )}
+
+                      <details>
+                        <summary>
+                          Execution reference
+                        </summary>
+                        <code>{execution.id}</code>
+                      </details>
+                    </div>
+                  )}
+
+                  <div className="execution-actions">
+                    {!executionNeedsCheck &&
+                      (
+                        !execution ||
+                        execution.status === 'queued'
+                      ) && (
+                        <button
+                          type="button"
+                          className="approve-button"
+                          disabled={busy || proposalUncertain}
+                          onClick={() =>
+                            void runExecution('execute')
+                          }
+                        >
+                          Execute calendar action
+                        </button>
+                      )}
+
+                    <button
+                      type="button"
+                      className="reject-button"
+                      disabled={busy || proposalUncertain}
+                      onClick={() =>
+                        void runExecution('check')
+                      }
+                    >
+                      Check execution status
+                    </button>
+
+                    {!executionNeedsCheck &&
+                      execution &&
+                      [
+                        'uncertain',
+                        'dispatching',
+                        'reconciling',
+                      ].includes(execution.status) && (
+                        <button
+                          type="button"
+                          className="reject-button"
+                          disabled={busy || proposalUncertain}
+                          onClick={() =>
+                            void runExecution('reconcile')
+                          }
+                        >
+                          Reconcile outcome
+                        </button>
+                      )}
+
+                    {!executionNeedsCheck &&
+                      execution?.status === 'uncertain' && (
+                        <button
+                          type="button"
+                          className="reject-button"
+                          disabled={busy || proposalUncertain}
+                          onClick={() =>
+                            void runExecution('retry')
+                          }
+                        >
+                          Verify and retry
+                        </button>
+                      )}
+                  </div>
+                </section>
+              )}
 
               {busy && (
                 <div className="activity">

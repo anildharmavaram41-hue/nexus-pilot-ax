@@ -406,3 +406,82 @@
     grid-template-columns: 1fr;
   }
 }
+
+
+/* Durable execution experience */
+
+.execution-panel {
+  width: 100%;
+  padding: 20px;
+  border: 1px solid var(--border);
+  border-radius: 15px;
+  background: var(--surface);
+}
+
+.execution-heading {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.execution-heading strong {
+  font-size: 16px;
+  font-weight: 600;
+}
+
+.execution-description {
+  margin: 14px 0;
+  color: var(--text-secondary);
+  font-size: 12px;
+  line-height: 1.7;
+}
+
+.execution-state {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 14px 0;
+  border-top: 1px solid var(--border);
+  font-size: 13px;
+  line-height: 1.6;
+  font-weight: 550;
+}
+
+.execution-state svg {
+  flex-shrink: 0;
+}
+
+.execution-record {
+  padding: 13px;
+  border-radius: 9px;
+  background: var(--surface-muted);
+  color: var(--text-secondary);
+  font-size: 12px;
+  line-height: 1.8;
+  overflow-wrap: anywhere;
+}
+
+.execution-record code {
+  display: block;
+  margin-top: 4px;
+  font-size: 11px;
+}
+
+.execution-record details {
+  margin-top: 10px;
+}
+
+.execution-record summary {
+  cursor: pointer;
+}
+
+.execution-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 16px;
+}
+
+.execution-actions button {
+  flex: 1 1 200px;
+}
