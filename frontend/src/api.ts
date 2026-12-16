@@ -482,7 +482,7 @@ export function isSourceScheduleRequest(
     .trim()
     .toLowerCase()
     .replace(/[.!?]+$/, '')
-    .replace(/\\s+/g, ' ')
+    .replace(/\s+/g, ' ')
 
   return /^(please )?(schedule|add) (this|the) (interview|meeting|appointment|event)( (on|to) (my|the) calendar)?$/.test(
     normalized,
