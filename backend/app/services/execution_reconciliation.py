@@ -360,6 +360,15 @@ def claim_reconciliation(
             execution_id,
         )
 
+        # Creation recovery must not consume
+        # an update execution's recovery state.
+        if (
+            proposal is not None
+            and proposal.payload.get("action_type")
+            == "update_calendar_event"
+        ):
+            return record.status, None
+
         now = clock()
 
         if not reconciliation_eligible(

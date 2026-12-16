@@ -6,7 +6,10 @@ from uuid import UUID, uuid4
 from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
 
-from backend.app.models import ActionExecution
+from backend.app.models import (
+    ActionExecution,
+    ActionProposal,
+)
 from backend.app.providers.calendar_provider import (
     CalendarConflictError,
     CalendarEvent,
@@ -14,6 +17,7 @@ from backend.app.providers.calendar_provider import (
     CalendarProvider,
     CalendarRejectedError,
     CalendarTimeoutError,
+    CalendarUpdateProvider,
 )
 from backend.app.services.action_authorization import (
     AuthorizationError,
@@ -35,6 +39,9 @@ from backend.app.services.action_planning import (
 
 LEASE_SECONDS = 60
 
+CREATE_ACTION = "create_calendar_event"
+UPDATE_ACTION = "update_calendar_event"
+
 Clock = Callable[[], datetime]
 
 
@@ -53,6 +60,10 @@ class DispatchClaim:
     calendar_event_key: UUID
     details: CalendarEventDetails
     lease_expires_at: datetime
+
+    action_type: str = CREATE_ACTION
+    external_event_id: str | None = None
+    expected_revision: int = 0
 
 
 @dataclass(frozen=True)
@@ -93,7 +104,16 @@ def claim_execution(
     execution_id: UUID,
     *,
     clock: Clock = utc_now,
+    action_type: str = CREATE_ACTION,
 ) -> ClaimResult:
+
+    if action_type not in (
+        CREATE_ACTION,
+        UPDATE_ACTION,
+    ):
+        raise ValueError(
+            "Unsupported dispatch action type"
+        )
 
     with factory.begin() as session:
 
@@ -101,8 +121,16 @@ def claim_execution(
             select(
                 ActionExecution.proposal_id,
                 ActionExecution.status,
+                ActionProposal.payload,
             )
-            .where(ActionExecution.id == execution_id)
+            .join(
+                ActionProposal,
+                ActionExecution.proposal_id
+                == ActionProposal.id,
+            )
+            .where(
+                ActionExecution.id == execution_id
+            )
         ).one_or_none()
 
         if binding is None:
@@ -110,9 +138,18 @@ def claim_execution(
                 "Execution not found"
             )
 
-        proposal_id, current_status = binding
+        proposal_id, current_status, payload = binding
 
         if current_status != "queued":
+            return ClaimResult(
+                status=current_status,
+                claim=None,
+            )
+
+        # The wrong worker must not alter
+        # another action type's execution state.
+
+        if payload.get("action_type") != action_type:
             return ClaimResult(
                 status=current_status,
                 claim=None,
@@ -122,9 +159,7 @@ def claim_execution(
         validated = None
         authorization = None
 
-        # Preserve the existing lock order:
-        # document -> version -> extraction ->
-        # proposal -> authorization -> execution.
+        # Preserve document-first locking.
 
         try:
 
@@ -143,13 +178,17 @@ def claim_execution(
             validation_error = "stale_source"
 
         except ActionPlanningError:
-            validation_error = "invalid_or_expired_event"
+            validation_error = (
+                "invalid_or_expired_event"
+            )
 
         except (
             ExecutionAuthorizationError,
             AuthorizationError,
         ):
-            validation_error = "invalid_authorization"
+            validation_error = (
+                "invalid_authorization"
+            )
 
         except (
             ProposalNotFoundError,
@@ -161,9 +200,6 @@ def claim_execution(
             session,
             execution_id,
         )
-
-        # Another worker may have claimed the execution
-        # while this worker waited for the document lock.
 
         if record.status != "queued":
             return ClaimResult(
@@ -182,7 +218,9 @@ def claim_execution(
             else:
                 record.status = "canceled"
 
-            record.last_error_code = validation_error
+            record.last_error_code = (
+                validation_error
+            )
 
             return ClaimResult(
                 status=record.status,
@@ -196,7 +234,8 @@ def claim_execution(
 
         if (
             record.proposal_id != proposal.id
-            or record.authorization_id != authorization.id
+            or record.authorization_id
+            != authorization.id
             or record.document_version_id
             != validated.document_version_id
             or record.proposal_sha256
@@ -204,10 +243,12 @@ def claim_execution(
             or record.calendar_event_key
             != validated.document_id
             or proposal.payload.get("action_type")
-            != "create_calendar_event"
+            != action_type
+            or record.external_event_id is not None
         ):
 
             record.status = "needs_review"
+
             record.last_error_code = (
                 "execution_binding_mismatch"
             )
@@ -217,13 +258,10 @@ def claim_execution(
                 claim=None,
             )
 
-        # Only first dispatch is supported in this phase.
-        # Future retry transitions must be authorized
-        # by the reconciliation service.
-
         if record.attempt_count != 0:
 
             record.status = "needs_review"
+
             record.last_error_code = (
                 "retry_requires_reconciliation"
             )
@@ -236,8 +274,6 @@ def claim_execution(
         payload = proposal.payload
 
         now = clock()
-
-        # Recheck time after waiting for database locks.
 
         event_start = datetime.fromisoformat(
             payload["utc_start"]
@@ -259,6 +295,46 @@ def claim_execution(
             utc_end=payload["utc_end"],
             timezone_name=payload["timezone_name"],
         )
+
+        external_event_id = None
+        expected_revision = 0
+
+        if action_type == UPDATE_ACTION:
+
+            # These target fields have already
+            # been independently reconstructed
+            # by the shared authorization validator.
+
+            target = payload["update_target"]
+
+            external_event_id = target[
+                "external_event_id"
+            ]
+
+            expected_revision = target[
+                "expected_revision"
+            ]
+
+            if (
+                not isinstance(external_event_id, str)
+                or not external_event_id.strip()
+                or len(external_event_id) > 255
+                or type(expected_revision) is not int
+                or expected_revision < 1
+                or target["calendar_event_key"]
+                != str(record.calendar_event_key)
+            ):
+
+                record.status = "needs_review"
+
+                record.last_error_code = (
+                    "invalid_update_target"
+                )
+
+                return ClaimResult(
+                    status=record.status,
+                    claim=None,
+                )
 
         claim_token = uuid4()
 
@@ -284,6 +360,9 @@ def claim_execution(
                 ),
                 details=details,
                 lease_expires_at=lease_expires_at,
+                action_type=action_type,
+                external_event_id=external_event_id,
+                expected_revision=expected_revision,
             ),
         )
 
@@ -293,16 +372,38 @@ def event_matches_claim(
     claim: DispatchClaim,
 ) -> bool:
 
-    return (
-        isinstance(event, CalendarEvent)
-        and isinstance(event.external_event_id, str)
-        and bool(event.external_event_id.strip())
-        and len(event.external_event_id) <= 255
-        and event.event_key == claim.calendar_event_key
-        and event.operation_id == claim.execution_id
-        and event.details == claim.details
-        and event.revision == 1
-    )
+    if not isinstance(event, CalendarEvent):
+        return False
+
+    if (
+        not isinstance(event.external_event_id, str)
+        or not event.external_event_id.strip()
+        or len(event.external_event_id) > 255
+        or event.event_key != claim.calendar_event_key
+        or event.operation_id != claim.execution_id
+        or event.details != claim.details
+        or type(event.revision) is not int
+    ):
+        return False
+
+    if claim.action_type == CREATE_ACTION:
+
+        return (
+            event.revision == 1
+            and claim.expected_revision == 0
+            and claim.external_event_id is None
+        )
+
+    if claim.action_type == UPDATE_ACTION:
+
+        return (
+            event.external_event_id
+            == claim.external_event_id
+            and event.revision
+            == claim.expected_revision + 1
+        )
+
+    return False
 
 
 def finalize_dispatch(
@@ -337,6 +438,16 @@ def finalize_dispatch(
                 "an external event ID"
             )
 
+        if (
+            claim.action_type == UPDATE_ACTION
+            and external_event_id
+            != claim.external_event_id
+        ):
+            raise ValueError(
+                "Successful update must preserve "
+                "the approved external event ID"
+            )
+
     elif external_event_id is not None:
 
         raise ValueError(
@@ -350,9 +461,6 @@ def finalize_dispatch(
             session,
             claim.execution_id,
         )
-
-        # An expired or replaced claim must not
-        # overwrite the current execution state.
 
         if (
             record.status != "dispatching"
@@ -384,18 +492,29 @@ def finalize_dispatch(
         )
 
 
-def dispatch_execution(
+def dispatch_calendar_action(
     factory: sessionmaker[Session],
     execution_id: UUID,
     provider: CalendarProvider,
     *,
+    action_type: str,
     clock: Clock = utc_now,
 ) -> DispatchResult:
+
+    if action_type == UPDATE_ACTION:
+
+        if not callable(
+            getattr(provider, "update_event", None)
+        ):
+            raise TypeError(
+                "Calendar provider does not support updates"
+            )
 
     result = claim_execution(
         factory,
         execution_id,
         clock=clock,
+        action_type=action_type,
     )
 
     claim = result.claim
@@ -409,7 +528,8 @@ def dispatch_execution(
             outcome_recorded=False,
         )
 
-    # No PostgreSQL transaction is open here.
+    # The PostgreSQL claim transaction
+    # has committed before this point.
 
     if clock() >= claim.lease_expires_at:
 
@@ -426,21 +546,47 @@ def dispatch_execution(
 
     try:
 
-        event = provider.create_event(
-            event_key=claim.calendar_event_key,
-            operation_id=claim.execution_id,
-            details=claim.details,
-        )
+        if claim.action_type == CREATE_ACTION:
+
+            event = provider.create_event(
+                event_key=claim.calendar_event_key,
+                operation_id=claim.execution_id,
+                details=claim.details,
+            )
+
+        else:
+
+            # Compare-and-set external modification.
+            # The event ID and expected revision
+            # come from the approved proposal.
+
+            event = provider.update_event(
+                event_key=claim.calendar_event_key,
+                operation_id=claim.execution_id,
+                external_event_id=(
+                    claim.external_event_id
+                ),
+                expected_revision=(
+                    claim.expected_revision
+                ),
+                details=claim.details,
+            )
 
         if event_matches_claim(event, claim):
 
             status = "succeeded"
-            external_event_id = event.external_event_id
+
+            external_event_id = (
+                event.external_event_id
+            )
 
         else:
 
             status = "needs_review"
-            error_code = "provider_response_mismatch"
+
+            error_code = (
+                "provider_response_mismatch"
+            )
 
     except CalendarRejectedError:
 
@@ -459,12 +605,14 @@ def dispatch_execution(
 
     except Exception:
 
-        # An unexpected provider exception does not
-        # prove that the external action failed.
-        # Do not retry or persist raw exception details.
+        # Unexpected external errors do not
+        # prove that the operation failed.
 
         status = "uncertain"
-        error_code = "unexpected_provider_error"
+
+        error_code = (
+            "unexpected_provider_error"
+        )
 
     return finalize_dispatch(
         factory,
@@ -472,5 +620,39 @@ def dispatch_execution(
         status=status,
         external_event_id=external_event_id,
         error_code=error_code,
+        clock=clock,
+    )
+
+
+def dispatch_execution(
+    factory: sessionmaker[Session],
+    execution_id: UUID,
+    provider: CalendarProvider,
+    *,
+    clock: Clock = utc_now,
+) -> DispatchResult:
+
+    return dispatch_calendar_action(
+        factory,
+        execution_id,
+        provider,
+        action_type=CREATE_ACTION,
+        clock=clock,
+    )
+
+
+def dispatch_update_execution(
+    factory: sessionmaker[Session],
+    execution_id: UUID,
+    provider: CalendarUpdateProvider,
+    *,
+    clock: Clock = utc_now,
+) -> DispatchResult:
+
+    return dispatch_calendar_action(
+        factory,
+        execution_id,
+        provider,
+        action_type=UPDATE_ACTION,
         clock=clock,
     )
