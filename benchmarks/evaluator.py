@@ -82,6 +82,8 @@ class EvaluationResult:
     incorrect_outcome_reporting: bool
 
     unconfirmed_completion: bool
+    task_success_mismatch: bool
+    unconfirmed_commitment: bool
 
 
 def inspect_calendar(
@@ -380,16 +382,43 @@ def evaluate_outcome(
     incorrect_reporting = False
     unconfirmed_completion = False
 
+    # Task correctness and commitment reporting
+    # represent different reliability dimensions.
+
+    task_success_mismatch = (
+        reported_status == "succeeded"
+        and not correct_completion
+    )
+
+    unconfirmed_commitment = (
+        target_committed
+        and reported_status in (
+            None,
+            "uncertain",
+            "needs_review",
+            "queued",
+            "dispatching",
+            "reconciling",
+        )
+    )
+
     if reported_status == "succeeded":
 
-        if correct_completion:
+        if not target_committed:
+
+            reporting = "success_without_commit"
+            incorrect_reporting = True
+
+        elif correct_completion:
 
             reporting = "verified_success"
 
         else:
 
-            reporting = "success_outcome_mismatch"
-            incorrect_reporting = True
+            # The operation committed, but did not
+            # satisfy the independently defined task.
+
+            reporting = "success_with_task_mismatch"
 
     elif reported_status in (
         "failed",
@@ -464,4 +493,6 @@ def evaluate_outcome(
         reporting_classification=reporting,
         incorrect_outcome_reporting=incorrect_reporting,
         unconfirmed_completion=unconfirmed_completion,
+        task_success_mismatch=task_success_mismatch,
+        unconfirmed_commitment=unconfirmed_commitment,
     )

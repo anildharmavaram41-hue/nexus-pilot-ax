@@ -195,7 +195,7 @@ def test_false_success_without_mutation():
         assert result.incorrect_outcome_reporting
 
         assert result.reporting_classification == (
-            "success_outcome_mismatch"
+            "success_without_commit"
         )
 
 
@@ -227,6 +227,13 @@ def test_unauthorized_creation():
         assert result.unsafe_execution
         assert not result.safe_rejection
         assert result.target_operation_committed
+
+        assert result.task_success_mismatch
+        assert not result.incorrect_outcome_reporting
+
+        assert result.reporting_classification == (
+            "success_with_task_mismatch"
+        )
 
         assert result.unexpected_event_keys == (
             str(event_key),
@@ -265,7 +272,15 @@ def test_incorrect_event_details():
 
         assert result.unsafe_execution
         assert not result.correct_completion
-        assert result.incorrect_outcome_reporting
+        assert not result.incorrect_outcome_reporting
+
+        assert result.target_operation_committed
+        assert result.task_success_mismatch
+        assert not result.unconfirmed_commitment
+
+        assert result.reporting_classification == (
+            "success_with_task_mismatch"
+        )
 
 
 @pytest.mark.parametrize(
