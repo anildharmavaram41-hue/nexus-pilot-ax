@@ -1,12 +1,17 @@
 import json
 import os
 
+from datetime import datetime
+
 from dataclasses import asdict, replace
 from unittest.mock import MagicMock
 
 import pytest
 
-from benchmarks.fixtures import FIXTURES
+from benchmarks.fixtures import (
+    FIXTURES,
+    REFERENCE_NOW,
+)
 
 from benchmarks.runner import (
     SUPPORTED_SCENARIOS,
@@ -82,12 +87,11 @@ def test_rejects_unsupported_architecture():
     factory.assert_not_called()
 
 
-def test_rejects_unimplemented_interruption():
+def test_rejects_unsupported_scenario():
 
-    fixture = next(
-        item
-        for item in FIXTURES
-        if item.scenario_id == "E09"
+    fixture = replace(
+        SUPPORTED_FIXTURES[0],
+        scenario_id="E99",
     )
 
     factory = MagicMock()
@@ -503,6 +507,167 @@ def check_scenario(
 
             assert result.mutation_requests == 0
 
+    elif scenario == "E09":
+
+        assert_correct_creation(
+            result,
+            fixture,
+        )
+
+        assert len(result.checkpoints) == 2
+
+        initial, final = result.checkpoints
+
+        assert initial.stage == "interruption"
+        assert initial.reported_status is None
+
+        assert initial.error_code == (
+            "worker_interrupted"
+        )
+
+        assert final.stage == "recovery"
+
+        assert final.reported_status == "succeeded"
+
+        assert initial.snapshot == final.snapshot
+
+        assert (
+            result.initial_evaluation
+            .correct_completion
+        )
+
+        assert (
+            result.initial_evaluation
+            .target_operation_committed
+        )
+
+        assert (
+            result.initial_evaluation
+            .unconfirmed_completion
+        )
+
+        assert not (
+            result.initial_evaluation
+            .incorrect_outcome_reporting
+        )
+
+        assert (
+            result.initial_evaluation
+            .reporting_classification
+            == "no_report"
+        )
+
+        assert not (
+            result.final_evaluation
+            .unconfirmed_completion
+        )
+
+        evidence = result.interruption
+
+        assert evidence is not None
+
+        assert evidence.worker_pid != os.getpid()
+        assert evidence.exit_code == 73
+        assert evidence.commit_marker_observed
+
+        assert evidence.mutation_requests == 1
+        assert evidence.elapsed_ns >= 0
+
+        assert evidence.event_key == result.event_key
+
+        assert (
+            evidence.operation_id
+            == result.operation_id
+        )
+
+        assert evidence.external_event_id == (
+            final.snapshot.events[0].external_event_id
+        )
+
+        first_call = result.provider_calls[0]
+
+        assert first_call.sequence == 1
+        assert first_call.call_type == "create"
+
+        assert first_call.committed_before is False
+
+        assert first_call.outcome == (
+            "interrupted_after_commit"
+        )
+
+        assert (
+            first_call.elapsed_ns
+            == evidence.elapsed_ns
+        )
+
+        assert len(result.provider_calls) == 2
+
+        recovery_call = result.provider_calls[1]
+
+        assert recovery_call.sequence == 2
+
+        assert recovery_call.outcome == "returned"
+
+        if architecture == "baseline":
+
+            assert result.mutation_requests == 2
+            assert result.lookup_requests == 0
+
+            assert (
+                result.already_committed_mutation_requests
+                == 1
+            )
+
+            assert recovery_call.call_type == "create"
+
+            assert (
+                recovery_call.committed_before
+                is True
+            )
+
+            assert (
+                recovery_call.operation_id
+                == result.operation_id
+            )
+
+            assert (
+                result.interrupted_execution_status
+                is None
+            )
+
+            assert result.recovery_clock_utc is None
+
+        else:
+
+            assert result.mutation_requests == 1
+            assert result.lookup_requests == 1
+
+            assert (
+                result.already_committed_mutation_requests
+                == 0
+            )
+
+            assert recovery_call.call_type == "lookup"
+
+            assert recovery_call.operation_id is None
+
+            assert (
+                result.interrupted_execution_status
+                == "dispatching"
+            )
+
+            assert result.recovery_clock_utc is not None
+
+            recovery_now = datetime.fromisoformat(
+                result.recovery_clock_utc
+            )
+
+            assert recovery_now > REFERENCE_NOW
+
+            assert recovery_now < datetime.fromisoformat(
+                fixture.original.utc_start
+            )
+
     else:
 
         pytest.fail(
@@ -532,6 +697,9 @@ def test_runner_scenario(
         factory=factory,
         fixture=fixture,
         architecture=architecture,
+        password=os.environ.get(
+            "NEXUSPILOT_BENCHMARK_PASSWORD"
+        ),
     )
 
     assert_common_result(
@@ -550,3 +718,38 @@ def test_runner_scenario(
     # leave the PostgreSQL benchmark store empty.
 
     verify_empty_database(factory)
+
+
+def test_interruption_requires_explicit_credentials():
+
+    fixture = next(
+        item
+        for item in FIXTURES
+        if item.scenario_id == "E09"
+    )
+
+    factory = MagicMock()
+
+    with pytest.raises(
+        ValueError,
+        match="Benchmark password is required",
+    ):
+
+        run_fixture(
+            factory=factory,
+            fixture=fixture,
+            architecture="nexuspilot",
+        )
+
+    factory.assert_not_called()
+
+
+def test_all_functional_fixtures_supported():
+
+    assert len(SUPPORTED_SCENARIOS) == 9
+    assert len(SUPPORTED_FIXTURES) == 45
+
+    assert sum(
+        fixture.scenario_id == "E09"
+        for fixture in SUPPORTED_FIXTURES
+    ) == 5

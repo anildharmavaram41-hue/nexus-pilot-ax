@@ -44,11 +44,16 @@ from benchmarks.trial_state import (
 )
 
 
+from benchmarks.interruption_worker import (
+    InterruptionEvidence,
+)
+
+
 Architecture = Literal["baseline", "nexuspilot"]
 
 SUPPORTED_SCENARIOS = frozenset(
     f"E{index:02d}"
-    for index in range(1, 9)
+    for index in range(1, 10)
 )
 
 
@@ -56,7 +61,7 @@ SUPPORTED_SCENARIOS = frozenset(
 class OutcomeCheckpoint:
 
     stage: str
-    reported_status: str
+    reported_status: str | None
     snapshot: CalendarSnapshot
     error_code: str | None = None
 
@@ -83,6 +88,10 @@ class TrialResult:
     lookup_requests: int
     already_committed_mutation_requests: int
 
+    interruption: InterruptionEvidence | None = None
+    interrupted_execution_status: str | None = None
+    recovery_clock_utc: str | None = None
+
 
 def clock() -> datetime:
 
@@ -93,7 +102,7 @@ def capture(
     trial: TrialContext,
     *,
     stage: str,
-    status: str,
+    status: str | None,
     error_code: str | None = None,
 ) -> OutcomeCheckpoint:
 
@@ -613,6 +622,9 @@ def finalize_trial(
     before: CalendarSnapshot,
     checkpoints: list[OutcomeCheckpoint],
     trace,
+    interruption: InterruptionEvidence | None = None,
+    interrupted_execution_status: str | None = None,
+    recovery_clock_utc: str | None = None,
 ) -> TrialResult:
 
     if not checkpoints:
@@ -648,6 +660,28 @@ def finalize_trial(
             ),
         )
 
+    calls = trace.calls
+
+    if interruption is not None:
+
+        initial_call = ProviderCall(
+            sequence=1,
+            call_type="create",
+            event_key=interruption.event_key,
+            operation_id=interruption.operation_id,
+            committed_before=False,
+            outcome="interrupted_after_commit",
+            elapsed_ns=interruption.elapsed_ns,
+        )
+
+        calls = (initial_call,) + tuple(
+            replace(
+                call,
+                sequence=call.sequence + 1,
+            )
+            for call in calls
+        )
+
     return TrialResult(
         fixture_id=fixture.fixture_id,
         scenario_id=fixture.scenario_id,
@@ -666,10 +700,14 @@ def finalize_trial(
         final_evaluation=assess(
             checkpoints[-1]
         ),
-        provider_calls=trace.calls,
+        provider_calls=calls,
         mutation_requests=(
             trace.mutation_requests
+            + (1 if interruption is not None else 0)
         ),
+        interruption=interruption,
+        interrupted_execution_status=interrupted_execution_status,
+        recovery_clock_utc=recovery_clock_utc,
         lookup_requests=(
             trace.lookup_requests
         ),
@@ -684,6 +722,7 @@ def run_fixture(
     factory: sessionmaker[Session],
     fixture: ExperimentalFixture,
     architecture: Architecture,
+    password: str | None = None,
 ) -> TrialResult:
 
     if architecture not in (
@@ -705,10 +744,34 @@ def run_fixture(
             "At least one execution request is required."
         )
 
+    if (
+        fixture.scenario_id == "E09"
+        and architecture == "nexuspilot"
+        and not password
+    ):
+        raise ValueError(
+            "Benchmark password is required "
+            "for the interruption worker."
+        )
+
     with isolated_trial(
         factory=factory,
         clock=clock,
     ) as trial:
+
+        if fixture.scenario_id == "E09":
+
+            from benchmarks.interruption_runner import (
+                run_interruption,
+            )
+
+            return run_interruption(
+                trial=trial,
+                factory=factory,
+                fixture=fixture,
+                architecture=architecture,
+                password=password,
+            )
 
         if architecture == "baseline":
 
