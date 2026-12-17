@@ -119,6 +119,31 @@ def read_plan(directory, inspection):
             "Journal differs from planned trial order.",
         )
 
+        if inspection.manifest.run_type == "formal":
+
+            from benchmarks.formal_gate import (
+                FROZEN_PROTOCOL_VERSION,
+                verify_frozen_protocol,
+            )
+
+            from benchmarks.controller import (
+                formal_candidate_schedule,
+            )
+
+            require(
+                inspection.manifest.protocol_version
+                == FROZEN_PROTOCOL_VERSION,
+                "Formal functional protocol version mismatch.",
+            )
+
+            verify_frozen_protocol(protocol)
+
+            require(
+                tuple(schedule)
+                == formal_candidate_schedule(),
+                "Formal functional schedule mismatch.",
+            )
+
         return tuple(schedule)
 
     except (

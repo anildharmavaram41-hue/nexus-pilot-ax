@@ -56,6 +56,13 @@ from benchmarks.runtime import (
 from uuid import UUID
 
 
+from benchmarks.formal_gate import (
+    FROZEN_PROTOCOL_VERSION,
+    verify_frozen_protocol,
+    hardware_metadata,
+)
+
+
 LATENCY_SCHEMA_VERSION = "1.0.0"
 
 DEFAULT_ROOT = (
@@ -202,6 +209,7 @@ def record_latency_pilot(
     benchmark_commit: str,
     protocol: str,
     postgresql_version: str,
+    run_type: str = "pilot",
 ):
 
     require(
@@ -214,7 +222,28 @@ def record_latency_pilot(
         "Full benchmark commit hash required.",
     )
 
-    schedule = pilot_latency_schedule()
+    if run_type == "formal":
+
+        verify_frozen_protocol(
+            protocol.encode("utf-8")
+        )
+
+        require(
+            verify_repository() == benchmark_commit,
+            "Formal latency benchmark commit mismatch.",
+        )
+
+        schedule = build_latency_schedule()
+
+    elif run_type == "pilot":
+
+        schedule = pilot_latency_schedule()
+
+    else:
+
+        raise LatencyBenchmarkError(
+            "Unsupported latency run type."
+        )
 
     verify_empty_database(factory)
 
@@ -236,7 +265,7 @@ def record_latency_pilot(
 
     manifest = {
         "run_id": directory.name,
-        "run_type": "pilot",
+        "run_type": run_type,
         "schema_version": LATENCY_SCHEMA_VERSION,
         "protocol_version": PROTOCOL_VERSION,
         "application_commit": FROZEN_APPLICATION_COMMIT,
@@ -249,6 +278,7 @@ def record_latency_pilot(
         "python_version": platform.python_version(),
         "operating_system": platform.platform(),
         "machine": platform.machine(),
+        "hardware": hardware_metadata(),
         "postgresql_version": postgresql_version,
         "sqlite_version": sqlite3.sqlite_version,
         "warmup_seed": WARMUP_SEED,
@@ -385,8 +415,8 @@ def inspect_latency_run(directory: Path):
     )
 
     require(
-        manifest["run_type"] == "pilot",
-        "Only pilot latency runs are supported.",
+        manifest["run_type"] in ("pilot", "formal"),
+        "Unsupported latency run type.",
     )
 
     require(
@@ -417,7 +447,21 @@ def inspect_latency_run(directory: Path):
         "Latency protocol fingerprint mismatch.",
     )
 
-    schedule = pilot_latency_schedule()
+    if manifest["run_type"] == "formal":
+
+        require(
+            manifest["protocol_version"]
+            == FROZEN_PROTOCOL_VERSION,
+            "Formal latency protocol version mismatch.",
+        )
+
+        verify_frozen_protocol(protocol)
+
+        schedule = build_latency_schedule()
+
+    else:
+
+        schedule = pilot_latency_schedule()
 
     require(
         manifest["schedule"] == [
@@ -616,6 +660,12 @@ def main():
     )
 
     modes.add_argument(
+        "--formal",
+        action="store_true",
+        help="Execute the frozen 70-execution latency schedule.",
+    )
+
+    modes.add_argument(
         "--inspect",
         type=Path,
     )
@@ -644,6 +694,12 @@ def main():
                 args.output_root
             )
 
+            if args.formal:
+
+                verify_frozen_protocol(
+                    PROTOCOL_PATH.read_bytes()
+                )
+
             password = getpass(
                 "Enter benchmark database password: "
             )
@@ -666,6 +722,9 @@ def main():
                         encoding="utf-8"
                     ),
                     postgresql_version=version,
+                    run_type=(
+                        "formal" if args.formal else "pilot"
+                    ),
                 )
 
                 summary = inspect_latency_run(
@@ -687,10 +746,16 @@ def main():
                 "Latency experiment incomplete.\n",
             )
 
-        print(
-            "LATENCY PILOT VERIFIED - "
-            "NOT FORMAL RESULTS"
-        )
+        if summary["run_type"] == "formal":
+
+            print("FORMAL LATENCY EXPERIMENT VERIFIED")
+
+        else:
+
+            print(
+                "LATENCY PILOT VERIFIED - "
+                "NOT FORMAL RESULTS"
+            )
 
     except Exception as exc:
 

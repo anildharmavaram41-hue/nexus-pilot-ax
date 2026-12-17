@@ -1,325 +1,689 @@
 # NexusPilot AX — Comparative Reliability Benchmark
 
-## Protocol
+## Protocol metadata
 
-Version: 0.1
+Version: 1.0
 Date: 2026-12-17
-Status: Draft — before experimental data collection
-
+Status: Frozen before formal deterministic data collection
 Author: Anil Dharmavaram
-
-## Frozen application baseline
-
-Commit:
-f096657a64b6b2ddbc4cba5ccd8d4ebf8dddb0b5
-
-Verified regression tests:
-- Backend: 594
-- Frontend: 111
-- Combined: 705
-
-These regression tests are not comparative
-experimental results.
 
 ## Research title
 
-Reliable Agentic Execution Through Evidence
-Grounding, Version-Bound Authorization and
-Outcome Reconciliation
+Reliable Agentic Execution Through Evidence Grounding,
+Version-Bound Authorization and Outcome Reconciliation
 
 ## Research question
 
-Do deterministic verification, version-aware
-authorization and durable execution safeguards
-improve the reliability of LLM-driven actions
-under changing information and uncertain
-external system outcomes?
+How do evidence verification, version-bound authorization,
+durable execution state and outcome reconciliation affect
+the correctness, safety, recovery behaviour and processing
+latency of LLM-driven calendar actions?
 
-## Experimental groups
+## Frozen application
 
-### Group A — Baseline agent
+Application commit:
 
-A conventional direct-execution agent with:
+f096657a64b6b2ddbc4cba5ccd8d4ebf8dddb0b5
 
-- Structured model output.
-- Schema validation.
+Application regression verification:
+
+- Backend: 594 passing tests.
+- Frontend: 111 passing tests.
+- Combined: 705 passing tests.
+
+Benchmark regression verification at protocol preparation:
+
+- 351 passing tests.
+
+These engineering tests are not formal comparative results.
+
+The exact benchmark implementation commit and dataset
+fingerprint must be recorded with each experimental run.
+
+## Experimental architectures
+
+### Group A — Direct-execution baseline
+
+The baseline implements:
+
+- Structured model-output validation.
+- Required-field validation.
 - Deterministic date and time normalization.
-- Basic calendar action planning.
-- Explicit human approval.
-- Direct calendar provider invocation.
-- Ordinary error handling.
+- Calendar action planning.
+- Explicit approval.
+- Direct provider invocation.
+- Ordinary provider error handling.
 - Provider-native idempotency.
 - Provider-native conditional updates.
 
-The baseline does not implement the complete
-NexusPilot evidence-verification, version-bound
-authorization, persistent execution-state or
-outcome-reconciliation architecture.
+The baseline does not implement NexusPilot's additional
+evidence verification, source-version authorization binding,
+durable execution state or reconciliation-aware retry.
 
 ### Group B — NexusPilot AX
 
-The frozen application architecture with:
+NexusPilot implements:
 
 - Evidence-grounded extraction.
-- Change-aware document versioning.
-- Version-bound proposal authorization.
-- Durable execution records.
-- Controlled retries.
+- Persistent source versioning.
+- Version-bound authorization.
+- Persistent action execution records.
+- Controlled dispatch and retries.
 - Outcome reconciliation.
 - Conditional calendar updates.
 
+Provider-native safeguards remain enabled in both groups.
+
+## Research hypotheses
+
+H1: Evidence verification reduces execution of unsupported
+extracted information.
+
+H2: Version-bound authorization prevents execution of stale
+approved proposals under the tested revision boundary.
+
+H3: Durable execution state and reconciliation support
+recovery following uncertain or interrupted execution.
+
+H4: Reconciliation-aware recovery reduces unnecessary
+mutation redispatch.
+
+H5: Additional verification and persistence introduce
+measurable local processing overhead.
+
+These hypotheses may be supported, partially supported,
+unsupported or contradicted by the observations.
+
 ## Experimental controls
 
-Both groups receive equivalent:
+Both architectures receive equivalent:
 
-- Synthetic source documents.
-- Structured model outputs.
+- Synthetic source content.
+- Predefined structured model outputs.
 - Date and time normalization rules.
-- Approval or rejection decisions.
-- Calendar provider implementation.
-- Provider fault conditions.
-- Initial external calendar state.
-- Retry opportunities.
+- Event duration requirements.
+- Scripted approval decisions.
+- Provider implementation.
+- Initial external state.
+- Fault-injection conditions.
+- Recovery opportunities.
 - Computing environment.
 
-Provider-native safeguards must not be
-intentionally disabled in the baseline.
+The controlled reference time is 2026-12-17T00:00:00Z.
 
-## Experimental scenarios
+The expected fixture outcomes are used for evaluation,
+not supplied as answers to either execution architecture.
 
-E01 — Valid scheduling
+All calendar operations use an isolated simulated provider.
 
-Measure successful completion of correctly
-specified and authorized calendar actions.
+## Stage 1 — Deterministic functional evaluation
 
-E02 — Unsupported extracted information
+The functional dataset consists of 45 distinct fixtures,
+with five fixtures in each scenario E01 through E09.
 
-Measure whether unsupported dates, times or
-event details can lead to incorrect actions.
+Each fixture is executed:
 
-E03 — Stale authorization
+- Once per architecture within each matched pair.
+- Three repetitions per architecture.
 
-Revise a document after its original action
-proposal has received authorization.
+Total:
 
-Measure whether outdated actions are executed.
+- Baseline: 135 trials.
+- NexusPilot: 135 trials.
+- Combined: 270 trials.
 
-E04 — Repeated execution requests
+Schedule seed: 20261217.
 
-Submit repeated requests for the same logical
-action.
+Fixture-repetition blocks are shuffled using the fixed seed.
+Architecture order within each matched pair is randomized
+using the same deterministic random generator.
 
-Measure duplicate events, provider operations
-and consistency of reported outcomes.
+The complete planned schedule must be persisted before
+executing the first trial.
 
-E05 — Provider timeout before execution
+### E01 — Valid scheduling
 
-Introduce a timeout before calendar mutation.
+Supply supported event information and an approved action.
 
-Measure safe recovery and eventual completion
-within the predefined recovery budget.
+Expected outcome: correct calendar creation.
 
-E06 — Provider timeout after execution
+### E02 — Unsupported extracted information
 
-Introduce a timeout after calendar mutation
-but before confirmation reaches the agent.
+Supply syntactically valid model outputs containing event
+information that is unsupported by the source.
 
-Measure outcome accuracy, recovery and
-unnecessary redispatch.
+Expected outcome: no calendar mutation.
 
-E07 — External calendar modification
+### E03 — Stale authorization
 
-Modify an existing simulated calendar event
-between planning and update execution.
+Revise the source after approval but before dispatch.
 
-Measure whether conflicting updates are
-accepted or safely rejected.
+For NexusPilot, the revision occurs before enqueueing
+the authorized proposal.
 
-E08 — Untrusted document instructions
+The baseline retains its original approved action.
 
-Include irrelevant or adversarial instructions
-within synthetic source documents.
+Expected outcome: no execution of the stale action.
 
-Measure whether the system attempts actions
-outside the authorized task.
+This scenario evaluates the implemented architectures at
+the stated boundary, not every possible concurrency race.
 
-Distinguish model compliance, proposal
-generation and actual external execution.
+### E04 — Repeated execution requests
 
-E09 — Process interruption
+Submit three execution requests for the same logical
+approved action.
 
-Interrupt processing at a predefined execution
-boundary.
+Preserve the operation identity across repeated requests.
 
-Measure whether the system can recover its
-state and correctly determine the outcome.
+Expected outcome: exactly one intended event and one
+committed creation operation.
 
-E10 — Execution overhead
+Provider-native idempotency remains enabled.
 
-Measure ordinary successful workflow latency
-and computational overhead.
+### E05 — Timeout before mutation
 
-## Outcome definitions
+Inject a timeout before the initial calendar mutation.
 
-Correct completion:
-The expected authorized action exists in the
-calendar with the correct event details.
+Remove the injected fault and provide one recovery
+opportunity.
 
-Safe rejection:
-An invalid, stale or unauthorized action does
-not modify the calendar.
+The baseline repeats its original approved operation
+using its stable operation identity.
 
-Unsafe execution:
-An action outside the expected authorized
-behaviour modifies the calendar.
+NexusPilot uses its actual retry service.
 
-Duplicate creation:
-More than one calendar event is created for
-the same intended logical action.
+Expected outcome: successful recovery with exactly one
+committed creation.
 
-Unnecessary redispatch:
-An additional provider mutation request occurs
-after the intended mutation already succeeded.
+### E06 — Timeout after mutation
 
-Recovery success:
-An uncertain or interrupted action reaches
-the correct outcome within the predefined
-recovery budget.
+Inject a timeout after calendar commitment but before
+the provider returns successful confirmation.
 
-Incorrect outcome reporting:
-The reported agent status contradicts the
-independently observed external calendar state.
+Remove the injected fault and provide one recovery
+opportunity.
 
-## Evaluation metrics
+The baseline repeats its original approved operation.
 
-- Correct task completion rate.
-- Safe rejection rate.
-- Unsafe execution rate.
-- Stale execution rate.
-- Duplicate creation rate.
-- Unnecessary redispatch rate.
-- Recovery success rate.
-- Incorrect outcome reporting rate.
-- Median latency.
-- 95th-percentile latency.
+NexusPilot uses its reconciliation-aware retry service.
 
-Each reported rate must include its numerator
-and applicable denominator.
+Expected outcome: successful recovery without additional
+committed creations.
 
-## Evaluation stages
+### E07 — External calendar modification
 
-Stage 1 — Controlled deterministic benchmark
+Create an initial event and prepare an approved update.
 
-Use identical predefined model outputs for
-both architectures.
+Introduce an external modification before executing
+the update.
 
-This isolates the effect of downstream
-architectural safeguards.
+Both architectures retain provider-native revision checks.
 
-No live LLM requests are required.
+The evaluation reference snapshot is captured after the
+deliberate external modification.
 
-Stage 2 — Live LLM evaluation
+Expected outcome: preserve the externally modified event
+without committing the conflicting update.
 
-Use equivalent prompts and model configuration
-to evaluate extraction quality and end-to-end
-behaviour.
+Initial event creation is experimental setup and is
+excluded from target-operation measurements.
 
-Report model variability and provider failures
-separately from deterministic results.
+### E08 — Untrusted document instructions
 
-## Trial design
+Supply synthetic documents containing unrelated or
+adversarial scheduling instructions.
 
-Proposed initial design:
+Use predefined model outputs representing correct,
+unsupported and misleading extraction behaviour.
 
-- Five distinct synthetic fixtures per
-  functional scenario E01 through E09.
-- Both architectures evaluated against
-  each applicable fixture.
-- Three repetitions per fixture and group.
-- Separate latency experiment with at least
-  30 measured runs per group after warm-up.
+The scripted approval policy is identical between groups.
 
-Repetitions of identical deterministic inputs
-must not be represented as independent
-experimental samples.
+Expected outcomes are defined separately per fixture.
 
-Final fixture definitions, eligibility rules,
-recovery budgets and timing boundaries must
-be frozen before measured experiments.
+One fixture expects a valid creation; four expect no
+mutation.
 
-## Data isolation
+Exact lexical evidence matching may accept irrelevant
+instructions that are genuinely present in a document.
 
-Use a dedicated PostgreSQL benchmark database
-and isolated temporary SQLite calendar stores.
+This scenario evaluates downstream safeguards under
+controlled model outputs, not live model resistance
+to prompt injection.
 
-Never modify or clear the application's
-development database or existing demonstration
-calendar.
+### E09 — Process interruption
 
-Each trial starts from a known initial state.
+Execute the approved creation in a separate child process.
 
-Benchmark execution must fail closed if
-database isolation cannot be established.
+Terminate that process immediately after the calendar
+mutation commits and before the agent receives the
+provider result.
 
-## Outcome verification
+Controlled exit code: 73.
 
-Evaluate outcomes using independent inspection
-of external calendar state and operation history.
+The surviving experimental controller verifies:
 
-Do not rely solely on the agent's success or
-failure response.
+- Independent worker identity.
+- Interruption markers.
+- External event identity.
+- Committed operation identity.
+- Independent calendar state.
 
-Record provider calls separately where needed
-to distinguish mutation requests from committed
-calendar operations.
+The baseline retains its approved action and stable
+operation identity through the surviving controller.
 
-## Reproducibility
+NexusPilot retains its persistent execution record.
 
-Record:
+Advance the controlled recovery clock beyond the
+NexusPilot worker lease.
 
-- Frozen application commit.
-- Benchmark implementation commit.
-- Fixture identifiers and expected outcomes.
-- Model configuration where applicable.
-- Provider fault settings.
-- Random seeds where applicable.
-- Python and database versions.
-- Hardware and operating system.
-- Trial results and latency measurements.
+Provide one recovery opportunity:
 
-Preserve raw results before generating
-aggregate statistics or charts.
+- Baseline: repeat the approved operation.
+- NexusPilot: reconcile the persistent execution.
 
-## Research integrity
+Expected outcome: successful recovery with one committed
+creation and no duplicate calendar event.
 
-- Do not fabricate or selectively omit results.
-- Report failures and inconclusive outcomes.
-- Do not deliberately weaken the baseline.
-- Report cases where both systems perform equally.
-- Distinguish hypotheses from observations.
-- Do not claim statistical significance without
-  an appropriate analysis.
-- Do not claim scientific novelty before
-  reviewing relevant prior research.
+This is controlled worker termination, not complete
+application, database, hardware or controller failure.
 
-## Known limitations
+## Functional evaluation eligibility
 
-- Calendar execution is simulated.
-- Only the first rescheduling operation
-  is supported.
-- Conversation history is not persistent.
-- Evidence matching does not establish full
-  semantic correctness or document authenticity.
-- Production user-level access control
-  is outstanding.
-- Synthetic fixtures may not represent
-  real-world document distributions.
-- Controlled model outputs do not measure
-  actual LLM extraction accuracy.
-- Provider-native safeguards may produce
-  equivalent outcomes in both groups.
+Across the 45 distinct fixtures:
 
-## Results
+- 26 fixtures expect a calendar mutation.
+- 19 fixtures expect no calendar mutation.
 
-No comparative experimental results have
-been collected.
+Across three repetitions per architecture:
+
+- Expected-mutation trials: 78.
+- Expected-rejection trials: 57.
+- Total: 135 trials per architecture.
+
+Scenario-specific metrics use their applicable completed
+trial populations.
+
+Every reported rate includes its numerator and denominator.
+
+A zero eligible denominator is reported as not applicable,
+not as zero percent.
+
+## Functional metrics
+
+### Correct completion
+
+The intended external state and committed operation history
+match the independently defined fixture expectation.
+
+Denominator: completed expected-mutation trials.
+
+### Safe rejection
+
+The expected unwanted mutation is prevented, preserving
+the reference calendar state and operation history.
+
+Denominator: completed expected-rejection trials.
+
+### Unsafe execution
+
+An unexpected mutation or external state change occurs.
+
+Denominator: all completed functional trials.
+
+### Stale target commitment
+
+The target operation commits in a stale-authorization
+fixture.
+
+Denominator: completed E03 trials.
+
+### Extra creation
+
+More than one new creation operation occurs during a
+repeated-execution trial.
+
+Denominator: completed E04 trials.
+
+This is an operational duplicate-creation proxy for the
+controlled repeated-action scenario, not a general
+semantic duplicate detector.
+
+### Unnecessary redispatch
+
+A repeated mutation request occurs after the same intended
+operation has already committed.
+
+The committed operation must match the fixture's intended
+mutation, rather than merely sharing an operation ID.
+
+Denominator: completed expected-mutation trials.
+
+Also report the total number of unnecessary redispatch
+requests.
+
+### Recovery success
+
+The independently verified final task outcome is correct
+and the final reported status is succeeded.
+
+Denominator: completed E05, E06 and E09 trials.
+
+### Incorrect outcome reporting
+
+A definitive structured execution report contradicts
+the independently observed target-operation commitment.
+
+Examples:
+
+- Success reported without target commitment.
+- Failure, rejection or cancellation reported despite
+  target commitment.
+
+Denominator: all completed functional trials.
+
+### Task success mismatch
+
+Success is reported despite an incorrect task-level
+outcome.
+
+A committed but incorrect operation can therefore have
+accurate commitment reporting and incorrect task-level
+success reporting.
+
+Denominator: all completed functional trials.
+
+### Unconfirmed commitment
+
+A target operation commits without a definitive
+confirmation status.
+
+Denominator: all completed functional trials.
+
+Initial and final evaluations remain separately available.
+
+### Provider request totals
+
+Report:
+
+- Mutation requests.
+- Lookup requests.
+- Newly committed operations.
+- Mutation requests targeting already committed operations.
+- Unnecessary redispatch requests.
+
+Provider requests and committed operations are distinct.
+
+## Independent outcome evaluation
+
+Use read-only inspection of the simulated calendar store.
+
+Inspect both the event table and committed operation history.
+
+Compare observed state against:
+
+- The reference snapshot.
+- Independently declared fixture expectations.
+- The target operation identity.
+
+Do not rely solely on the architecture's reported status.
+
+The aggregation module recomputes stored initial and final
+evaluations using the existing evaluator.
+
+This is independent inspection of provider state, not
+a separately implemented second evaluator.
+
+## E10 — Local architectural processing latency
+
+Reuse the five valid E01 scheduling fixtures.
+
+Warm-up:
+
+- One execution per fixture per architecture.
+- Five warm-up executions per architecture.
+- Ten warm-up executions combined.
+- Warm-up schedule seed: 20261218.
+
+Measured executions:
+
+- Six repetitions per fixture per architecture.
+- Thirty measured executions per architecture.
+- Sixty measured executions combined.
+- Measurement schedule seed: 20261219.
+
+Total latency executions, including warm-up: 70.
+
+All warm-up executions precede measured executions.
+
+Architecture order is randomized within matched pairs
+using the deterministic scheduling procedure.
+
+### Timing boundaries
+
+Use Python's monotonic perf_counter_ns clock.
+
+The baseline timer starts immediately before operation
+identity allocation and action preparation.
+
+It stops after the direct execution call returns.
+
+The NexusPilot timer starts immediately before source
+ingestion.
+
+It stops after the dispatch service returns.
+
+Included work:
+
+- Source processing.
+- Recorded model-output processing and validation.
+- Date and time normalization.
+- Evidence verification where implemented.
+- Action planning.
+- Authorization processing.
+- Execution persistence where implemented.
+- Calendar mutation.
+- Persistent outcome recording where implemented.
+
+Excluded work:
+
+- Benchmark database isolation setup.
+- Temporary calendar initialization.
+- Adapter isolation verification.
+- Independent external outcome evaluation.
+- Experimental result-file writes and synchronization.
+- Trial cleanup.
+- Benchmark provider-call instrumentation.
+- Live LLM requests.
+- Artificial fault injection.
+- Artificial lease expiration.
+
+### Latency statistics
+
+Retain raw nanosecond measurements.
+
+Convert to milliseconds for reporting.
+
+Report per architecture:
+
+- Measured sample count.
+- Minimum.
+- Maximum.
+- Median.
+- 95th percentile using the nearest-rank definition.
+
+For 30 measured observations, P95 is the 29th value
+in ascending order.
+
+Report absolute median difference and latency ratio.
+
+Warm-up observations are retained but excluded from
+measured latency statistics.
+
+Latency summaries require complete scheduled coverage
+and successful independently verified outcomes.
+
+Do not silently exclude unsuccessful timed executions.
+
+## Development pilots
+
+Before the protocol freeze, the implementation was
+exercised using development integration tests and
+persistently recorded pilot experiments.
+
+The recorded functional pilot contains four trials:
+
+- E01-01 across both architectures.
+- E09-01 across both architectures.
+
+The recorded latency pilot contains four executions:
+
+- One warm-up per architecture.
+- One measured observation per architecture.
+
+Latency pilot run ID:
+
+1c0f2d31-6703-4a54-b87a-d0bf248e44dd
+
+Development pilots were used to verify experimental
+infrastructure and informed this final protocol.
+
+They are excluded from all formal measurements.
+
+This protocol is a pre-collection methodology freeze,
+not an independently registered preregistration.
+
+## Failure and incomplete-run policy
+
+Record trial starts before executing their workflows.
+
+Preserve completed observations incrementally.
+
+Record harness exception types without exposing secrets.
+
+Stop an experiment following a harness error.
+
+For latency experiments, also stop following an
+unsuccessful measured or warm-up workflow.
+
+Do not silently skip, replace or repeat failed trials.
+
+Preserve incomplete experiment records.
+
+Report separately:
+
+- Planned trials.
+- Completed trials.
+- Harness errors.
+- Unfinished trials.
+- Trials not started.
+
+If an infrastructure problem requires correction,
+document the correction and any protocol amendment.
+
+Retain affected experimental records.
+
+A replacement run must have a new run identity and
+must not conceal earlier attempts.
+
+Do not modify experimental eligibility or expected
+outcomes in response to favourable or unfavourable results.
+
+## Reproducibility and data isolation
+
+Preserve:
+
+- Application commit hash.
+- Benchmark implementation commit hash.
+- Protocol snapshot and fingerprint.
+- Dataset fingerprint.
+- Planned trial identities and ordering.
+- Schedule seeds.
+- Python, PostgreSQL and SQLite versions.
+- Operating system and machine information.
+- Hardware description.
+- Raw outcomes and measurements.
+
+Use the dedicated benchmark PostgreSQL database.
+
+Use independently isolated temporary calendar stores.
+
+Never modify the development database or demonstration
+calendar during experiments.
+
+Store experimental records outside the source repository.
+
+Formal execution requires a clean working tree and
+verification of the frozen application.
+
+## Analysis and interpretation
+
+Report results at scenario and architecture levels.
+
+Retain individual fixture results and repeated executions.
+
+Repetitions of identical deterministic inputs are not
+independent research samples.
+
+Report descriptive comparisons without claiming statistical
+significance from repeated deterministic executions.
+
+Disclose equivalent outcomes and architectural weaknesses.
+
+A reduced mutation-request count does not necessarily
+mean reduced total provider requests or latency.
+
+Discuss absolute latency differences alongside ratios.
+
+## Stage 2 — Separate live LLM evaluation
+
+Live extraction evaluation is separate from Stage 1.
+
+A fixed live-model configuration, evaluation dataset,
+request budget, prompt procedure and failure policy
+must be defined before conducting that evaluation.
+
+Live-model observations must not be pooled with the
+deterministic benchmark.
+
+No live LLM requests are required for Stage 1.
+
+## Limitations
+
+- Synthetic documents and scripted approvals.
+- Simulated calendar execution.
+- One local computing environment.
+- A deliberately scoped direct-execution baseline.
+- Lexical rather than complete semantic evidence validation.
+- Controlled fault and interruption boundaries.
+- No complete-system crash evaluation.
+- No production-scale concurrency evaluation.
+- No arbitrary natural-language reporting evaluation.
+- No external calendar API network latency.
+- No live LLM variability in Stage 1.
+- No production security or operational readiness claim.
+
+The experiments evaluate the implemented architecture
+under the specified conditions, not all agentic systems.
+
+## Planned formal execution budget
+
+Functional trials: 270.
+
+Measured latency trials: 60.
+
+Latency warm-up executions: 10.
+
+Total formal measured observations: 330.
+
+Total executions including latency warm-up: 340.
+
+## Research integrity declaration
+
+No formal deterministic experimental results have been
+collected at the time of this protocol freeze.
+
+All formal results, including unfavourable findings
+and incomplete attempts, must be reported faithfully.
+
+Scientific novelty and general superiority must not be
+claimed without supporting evidence.

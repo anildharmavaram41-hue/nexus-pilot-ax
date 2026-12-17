@@ -39,7 +39,14 @@ PROTOCOL_PATH = (
     PROJECT_ROOT / "benchmarks" / "PROTOCOL.md"
 )
 
-PROTOCOL_VERSION = "0.1"
+from benchmarks.formal_gate import (
+    FROZEN_PROTOCOL_VERSION,
+    verify_frozen_protocol,
+    hardware_metadata,
+)
+
+
+PROTOCOL_VERSION = FROZEN_PROTOCOL_VERSION
 
 SCHEDULE_SEED = 20261217
 
@@ -213,8 +220,7 @@ def build_schedule(
 
 def formal_candidate_schedule():
 
-    # Planning only. Formal execution remains
-    # disabled until the protocol is frozen.
+    # Complete frozen functional schedule.
 
     return build_schedule(
         fixture_ids=tuple(FIXTURE_MAP),
@@ -278,6 +284,7 @@ def record_plan(
         "protocol_sha256": protocol_sha256,
         "postgresql_version": postgresql_version,
         "sqlite_version": sqlite3.sqlite_version,
+        "hardware": hardware_metadata(),
         "model_output_mode": "predefined",
         "live_llm_requests": 0,
         "trials": [
@@ -308,11 +315,55 @@ def execute_schedule(
     schedule: tuple[TrialIdentity, ...],
 ):
 
-    if journal.manifest.run_type != "pilot":
+    if journal.manifest.run_type == "formal":
 
-        raise ControllerError(
-            "Formal data collection is disabled."
+        if (
+            journal.manifest.protocol_version
+            != FROZEN_PROTOCOL_VERSION
+        ):
+
+            raise ControllerError(
+                "Formal data collection is disabled "
+                "for an unfrozen protocol version."
+            )
+
+        verify_frozen_protocol(
+            PROTOCOL_PATH.read_bytes()
         )
+
+        verify_frozen_protocol(
+            (
+                journal.directory / "protocol.md"
+            ).read_bytes()
+        )
+
+        if (
+            verify_repository()
+            != journal.manifest.benchmark_commit
+        ):
+
+            raise ControllerError(
+                "Formal benchmark commit mismatch."
+            )
+
+        if schedule != formal_candidate_schedule():
+
+            raise ControllerError(
+                "Formal functional schedule mismatch."
+            )
+
+        from benchmarks.aggregate import read_plan
+
+        persisted_schedule = read_plan(
+            journal.directory,
+            inspect_journal(journal.directory),
+        )
+
+        if persisted_schedule != schedule:
+
+            raise ControllerError(
+                "Persisted formal schedule mismatch."
+            )
 
     expected_ids = tuple(
         identity.trial_id
@@ -403,14 +454,31 @@ def execute_schedule(
     return inspection
 
 
-def run_pilot(
+def run_experiment(
     *,
     output_root: Path,
     password: str,
     benchmark_commit: str,
+    run_type: str = "pilot",
 ):
 
-    schedule = pilot_schedule()
+    if run_type == "formal":
+
+        verify_frozen_protocol(
+            PROTOCOL_PATH.read_bytes()
+        )
+
+        schedule = formal_candidate_schedule()
+
+    elif run_type == "pilot":
+
+        schedule = pilot_schedule()
+
+    else:
+
+        raise ControllerError(
+            "Unsupported experiment run type."
+        )
 
     protocol = PROTOCOL_PATH.read_text(
         encoding="utf-8"
@@ -433,7 +501,7 @@ def run_pilot(
             protocol_version=PROTOCOL_VERSION,
             benchmark_commit=benchmark_commit,
             planned_trials=len(schedule),
-            run_type="pilot",
+            run_type=run_type,
         )
 
         record_plan(
@@ -457,17 +525,17 @@ def run_pilot(
         )
 
         print(
-            "Completed pilot trials:",
+            f"Completed {run_type} trials:",
             len(inspection.completed_trials),
         )
 
         print(
-            "Failed pilot trials:",
+            f"Failed {run_type} trials:",
             len(inspection.failed_trials),
         )
 
         print(
-            "Unfinished pilot trials:",
+            f"Unfinished {run_type} trials:",
             len(inspection.unfinished_trials),
         )
 
@@ -476,7 +544,7 @@ def run_pilot(
         print("Final benchmark database: EMPTY")
 
         print(
-            "PILOT EXPERIMENT COMPLETED"
+            f"{run_type.upper()} EXPERIMENT COMPLETED"
         )
 
         return inspection
@@ -508,7 +576,7 @@ def main() -> None:
     modes.add_argument(
         "--formal",
         action="store_true",
-        help="Reserved until protocol freeze.",
+        help="Execute the frozen 270-trial functional experiment.",
     )
 
     parser.add_argument(
@@ -519,15 +587,7 @@ def main() -> None:
 
     args = parser.parse_args()
 
-    if args.formal:
-
-        parser.exit(
-            2,
-            "Formal execution is disabled "
-            "until protocol freeze.\n",
-        )
-
-    if not args.pilot:
+    if not (args.pilot or args.formal):
 
         print(
             "NEXUSPILOT AX - "
@@ -538,7 +598,11 @@ def main() -> None:
             formal_candidate_schedule()
         )
 
-        print("Formal protocol: DRAFT")
+        verify_frozen_protocol(
+            PROTOCOL_PATH.read_bytes()
+        )
+
+        print("Formal protocol: FROZEN")
         print("Database connections opened: 0")
         print("Executed trials: 0")
 
@@ -552,6 +616,12 @@ def main() -> None:
             args.output_root
         )
 
+        if args.formal:
+
+            verify_frozen_protocol(
+                PROTOCOL_PATH.read_bytes()
+            )
+
         password = getpass(
             "Enter benchmark database password: "
         )
@@ -562,10 +632,13 @@ def main() -> None:
                 "Explicit benchmark credentials required."
             )
 
-        run_pilot(
+        run_experiment(
             output_root=output_root,
             password=password,
             benchmark_commit=benchmark_commit,
+            run_type=(
+                "formal" if args.formal else "pilot"
+            ),
         )
 
     except ControllerError as exc:
