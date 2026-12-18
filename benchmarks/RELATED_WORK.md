@@ -1,143 +1,246 @@
-# NexusPilot AX — Preliminary Related Work
+# NexusPilot AX — Related Work and Research Positioning
 
 Author: Anil Dharmavaram
 Date: 2026-12-17
-Status: Preliminary literature review
+Status: Targeted literature review following experimental evaluation
 
-## Agent evaluation
+## 1. Agent evaluation
 
-### AgentBench (ICLR 2024)
+AgentBench evaluates language-model agents across
+multiple interactive environments.
 
 https://arxiv.org/abs/2308.03688
 
-Relevance:
-Evaluation of LLM agents in interactive environments.
-
-### Tau-bench (2024)
+Tau-bench evaluates policy-constrained agent interactions
+and compares resulting database state against expected
+task outcomes.
 
 https://arxiv.org/abs/2406.12045
 
-Relevance:
-Independent evaluation of resulting database state
-against expected task outcomes.
-
-### ToolSandbox (NAACL Findings 2025)
+ToolSandbox evaluates stateful tool use and intermediate
+or final execution milestones.
 
 https://aclanthology.org/2025.findings-naacl.65/
 
-Relevance:
-State-dependent tool use and insufficient-information
-evaluation.
+NexusPilot complements these approaches through a
+controlled comparison of downstream execution
+architectures using shared extraction outputs.
 
-## Agent security
+These external benchmark datasets were not used in
+the NexusPilot evaluation.
 
-### AgentDojo (NeurIPS 2024)
+## 2. Evidence grounding and untrusted instructions
+
+ALCE investigates supporting citations and factual
+verifiability in language-model-generated responses.
+
+https://aclanthology.org/2023.emnlp-main.398/
+
+AgentDojo evaluates agents exposed to adversarial
+instructions originating from untrusted data.
 
 https://arxiv.org/abs/2406.13352
 
-Relevance:
-Evaluation of agents operating on untrusted data
-and adversarial instructions.
+NexusPilot implements lexical evidence validation
+before action planning.
 
-## Agent reliability
+Its deterministic evaluation demonstrates reduced
+unsupported execution, but also exposes failures
+where semantically inappropriate information has
+valid lexical evidence.
 
-### ReliabilityBench (2026 preprint)
+No general prompt-injection resistance is claimed.
+
+## 3. Agent reliability and recovery
+
+ReliabilityBench evaluates agent consistency,
+robustness and fault tolerance under controlled
+stress conditions.
 
 https://arxiv.org/abs/2601.06112
 
-Relevance:
-Consistency, robustness and controlled tool failures.
+Xu's November 2026 preprint, Idempotency Is Not
+Recovery, investigates authorization, action ledgers,
+idempotency and reconciliation under injected faults.
 
-### Idempotency Is Not Recovery (2026 preprint)
+https://arxiv.org/abs/2611.23353v2
 
-https://arxiv.org/abs/2611.23353
+This is closely related to the NexusPilot execution
+and recovery architecture.
 
-Relevance:
-Distinguishing duplicate suppression from recovery.
+NexusPilot investigates these established mechanisms
+within a document-driven calendar execution workflow,
+including independently specified source-version
+and evidence-grounding scenarios.
 
-Requires detailed comparison with NexusPilot before
-any originality or novelty claims.
+The present study does not establish superiority over
+either published research system.
 
-### Agent Error Simulator (2026)
+## 4. Authorization and controlled execution
 
-https://ieeexplore.ieee.org/abstract/document/11761382
+Jorgensen and Ma (2026) describe bounded autonomy,
+operation-specific authority, state revalidation,
+controlled execution and outcome verification.
 
-Relevance:
-Controlled fault injection in agentic workflows.
+https://doi.org/10.3390/info17090923
 
-### From human intent to governed process execution
+Elmasry (2026) distinguishes authorization assurance
+from final-state correctness and emphasizes
+proportionality between security claims and evidence.
 
-https://www.sciencedirect.com/science/article/abs/pii/S0306437926001407
+https://doi.org/10.1007/s10207-026-01343-w
 
-Relevance:
-Process-bound execution authority and governance.
+NexusPilot implements authorization bound to a
+specific action proposal and source version.
 
-Requires further examination of architectural overlap.
+Its stale-authorization experiment measures the
+behaviour of the implemented controls under defined
+source-revision conditions.
 
-## Established engineering techniques
+The evaluation does not establish comprehensive
+access-control security or non-bypassability.
 
-### AWS — Making retries safe with idempotent APIs
+## 5. Established engineering principles
+
+AWS: Making retries safe with idempotent APIs.
 
 https://aws.amazon.com/builders-library/making-retries-safe-with-idempotent-APIs/
 
-Relevance:
-Stable operation identity and safe retries.
-
-### RFC 9110 — HTTP Semantics
+RFC 9110: HTTP Semantics.
 
 https://www.rfc-editor.org/rfc/rfc9110.html
 
-Relevance:
-Idempotency and conditional requests for controlling
-conflicting external modifications.
-
-### Temporal — Durable Execution
+Temporal: Durable Execution.
 
 https://docs.temporal.io/durable-execution
 
-Relevance:
-Persistent execution state and recovery after failures.
+These sources establish precedents for stable
+operation identities, safe retries, conditional
+updates and durable workflow execution.
 
-## Proposed research positioning
+NexusPilot integrates related principles rather than
+claiming their invention.
 
-NexusPilot AX investigates the combination of:
+Temporal is a conceptual comparator and is not a
+dependency of the evaluated implementation.
 
-1. Evidence-grounded extraction.
+## 6. Research contribution
+
+NexusPilot AX integrates:
+
+1. Lexical evidence-grounded extraction.
 2. Change-aware source versioning.
-3. Version-bound human authorization.
-4. Durable execution.
+3. Version-bound authorization.
+4. Durable failure-aware execution.
 5. Outcome reconciliation.
 
-The intended contribution is a reproducible
-implementation and controlled comparative evaluation
-of these mechanisms within a document-driven
-calendar action environment.
+The contribution is an implemented document-driven
+agentic execution architecture and a controlled
+comparative evaluation of its behaviour.
 
-Individual architectural mechanisms are established
-engineering techniques.
+The evaluation uses a direct-execution baseline
+that retains the same provider-native idempotency
+and conditional-update protections.
 
-## Evaluation implications
+Both architectures receive shared extraction outputs.
 
-- Independently inspect external state.
-- Distinguish reported success from actual success.
-- Retain native provider protections in both groups.
-- Measure provider calls separately from mutations.
-- Evaluate stale authorization independently.
-- Measure recovery following controlled failures.
-- Report equal performance and negative findings.
-- Measure the overhead of additional safeguards.
-- Separate deterministic experiments from live LLM
-  evaluation.
+An independent evaluator inspects simulated external
+calendar state and committed operation history.
 
-## Review limitations
+## 7. Completed deterministic evaluation
 
-This is a preliminary review of research abstracts,
-publication pages and technical documentation.
+The formal deterministic study includes:
 
-A systematic literature search and detailed
-full-paper analysis have not yet been completed.
+- 45 synthetic functional fixtures.
+- Nine functional scenarios.
+- Two architectures.
+- Three repetitions per functional fixture.
+- 270 functional trials.
+- 60 measured latency executions.
+- 10 additional warm-up executions.
 
-No scientific novelty or superiority is established.
+Observed results:
 
-No comparative experimental results have been
-collected.
+- Correct completion: 78/78 for both architectures.
+- Safe rejection: baseline 15/57; NexusPilot 51/57.
+- Unsafe execution: baseline 42/135; NexusPilot 6/135.
+- Stale target commitment: baseline 15/15;
+  NexusPilot 0/15.
+- Recovery success: 45/45 for both architectures.
+- Extra creation: 0/15 for both architectures.
+- Mutation requests: baseline 210; NexusPilot 114.
+- Unnecessary redispatch requests: baseline 60;
+  NexusPilot 0.
+- Median latency: baseline 0.514 ms;
+  NexusPilot 93.121 ms.
+- P95 latency: baseline 1.828 ms;
+  NexusPilot 359.591 ms.
+
+These results characterize the evaluated implementations
+under controlled conditions.
+
+## 8. Supplementary live evaluation
+
+The supplementary Gemini evaluation planned twelve
+documents and twenty-four paired architecture trials.
+
+Three responses were successfully recorded.
+
+The fourth request was initiated but no terminal
+response or error record was preserved.
+
+Eight documents were never attempted.
+
+All three available responses were correctly extracted.
+
+Both architectures correctly completed all three
+eligible scheduling tasks.
+
+Six architecture trials were completed and audited.
+
+The observed documents covered straightforward
+valid scheduling only.
+
+No live-model safety advantage was established.
+
+These observations are reported separately from
+the deterministic results.
+
+## 9. Limitations and research positioning
+
+This study does not establish:
+
+- A fundamentally new AI algorithm.
+- Universal agent reliability.
+- General prompt-injection resistance.
+- Complete authorization security.
+- Production-scale performance.
+- Superiority over published research systems.
+- Statistical representativeness.
+
+Repeated deterministic fixtures are not independent
+research samples.
+
+The study evaluates integrated architectural controls
+rather than isolating the causal contribution of
+every individual component through ablation studies.
+
+The review is targeted and non-systematic.
+
+Source verification used original publication records,
+abstracts, selected full-text sections and official
+technical documentation.
+
+A comprehensive originality assessment and exhaustive
+full-paper comparison remain outside the completed
+scope of this review.
+
+## 10. Future research
+
+- Semantic evidence and intent verification.
+- Broader document and action domains.
+- Real external service integrations.
+- Stronger authorization enforcement.
+- Recovery under complete runtime interruption.
+- Individual component ablation studies.
+- Larger live-model evaluations.
