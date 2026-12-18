@@ -465,4 +465,3 @@ def test_unconfigured_provider(
         response = submit(client)
 
     assert response.status_code == 503
-

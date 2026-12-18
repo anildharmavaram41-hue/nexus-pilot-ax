@@ -137,4 +137,3 @@ def refine_proposal(
             result.proposal_id
         ),
     )
-

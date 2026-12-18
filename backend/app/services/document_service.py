@@ -312,4 +312,3 @@ def add_document_version(
         latest_version,
         content,
     )
-

@@ -830,4 +830,3 @@ def test_unknown_update_execution_rejected(tmp_path):
         )
 
     assert provider.count_events() == 0
-

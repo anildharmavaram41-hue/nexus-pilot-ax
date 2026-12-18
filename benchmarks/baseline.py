@@ -262,4 +262,3 @@ def execute_action(
         provider_attempted=True,
         event=event,
     )
-

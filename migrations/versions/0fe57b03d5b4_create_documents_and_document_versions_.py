@@ -1,7 +1,7 @@
 """Create documents and document versions tables
 
 Revision ID: 0fe57b03d5b4
-Revises: 
+Revises:
 Create Date: 2026-12-15 11:15:49.745791
 
 """

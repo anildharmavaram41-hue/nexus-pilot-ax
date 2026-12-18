@@ -696,4 +696,3 @@ def test_unconfigured_provider(
         )
 
     assert response.status_code == 503
-

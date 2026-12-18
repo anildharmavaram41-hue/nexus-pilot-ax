@@ -181,4 +181,3 @@ def test_fabricated_duration_rejected():
             provider,
             now=NOW,
         )
-

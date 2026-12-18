@@ -706,4 +706,3 @@ def test_invalid_refinement_api_requests(
     assert get_state(
         original.proposal_id
     ) == ("pending_approval", [])
-
